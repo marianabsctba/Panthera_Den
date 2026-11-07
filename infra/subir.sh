@@ -121,8 +121,26 @@ TXT
   echo "Primeiro acesso em $DESTINO/primeiro-acesso.txt"
 fi
 
+# O tema das telas do provedor vem sempre do código, e o provedor só o relê ao reiniciar.
+mkdir -p "$DESTINO/keycloak"
+rm -rf "$DESTINO/keycloak/temas"
+cp -r "$BASE/keycloak/temas" "$DESTINO/keycloak/temas"
+chown -R 1000:0 "$DESTINO/keycloak"
+RESUMO_DO_TEMA="$(find "$BASE/keycloak/temas" -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-64)"
+
 cd "$DESTINO"
-docker compose --env-file .env -p panthera-den up -d
+# Numa máquina carregada, a migração do motor pode não achar o banco a tempo. Tenta de novo antes de desistir.
+for tentativa in 1 2 3; do
+  docker compose --env-file .env -p panthera-den up -d && break
+  [ "$tentativa" = 3 ] && { echo "Os serviços não subiram. Veja: docker compose -p panthera-den logs" >&2; exit 1; }
+  sleep 10
+done
+if [ "$(valor DEN_TEMA_RESUMO)" != "$RESUMO_DO_TEMA" ]; then
+  # A cópia compactada dos arquivos do tema sobrevive ao reinício e seria servida no lugar da nova.
+  docker exec den-identidade rm -rf /opt/keycloak/data/tmp/kc-gzip-cache 2>/dev/null || true
+  docker restart den-identidade >/dev/null
+  definir DEN_TEMA_RESUMO "$RESUMO_DO_TEMA"
+fi
 esperar() {
   for _ in $(seq 1 180); do
     [ "$(docker inspect -f '{{.State.Health.Status}}' "$1" 2>/dev/null)" = "healthy" ] && return 0
@@ -135,6 +153,10 @@ esperar den-autorizacao
 esperar den-identidade
 
 bash "$BASE/migrar.sh" "$DESTINO/.env"
+
+# O reino é importado uma vez só. O que é aparência e idioma se reaplica a cada subida, para instalações antigas acompanharem.
+TOKEN_DO_PROVEDOR="$(curl -fsS -d grant_type=password -d client_id=admin-cli -d username=den-instalacao   --data-urlencode "password=$(valor KEYCLOAK_ADMIN_SENHA)" http://127.0.0.1:8180/identidade/realms/master/protocol/openid-connect/token   | python3.12 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')"
+curl -fsS -X PUT -H "Authorization: Bearer $TOKEN_DO_PROVEDOR" -H "Content-Type: application/json"   http://127.0.0.1:8180/identidade/admin/realms/den   -d '{"displayName": "Panthera Den", "loginTheme": "den", "internationalizationEnabled": true, "supportedLocales": ["pt-BR"], "defaultLocale": "pt-BR"}'
 
 # Loja e modelo do motor de autorização. O modelo é imutável lá: só grava outro se o arquivo mudou.
 FGA="$(valor DEN_FGA_ENDERECO)"; CHAVE_FGA="$(valor DEN_FGA_CHAVE)"

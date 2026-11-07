@@ -55,6 +55,7 @@ services:
       - "127.0.0.1:9180:9000"
     volumes:
       - ./keycloak/den.json:/opt/keycloak/data/import/den.json:ro
+      - ./keycloak/temas/den:/opt/keycloak/themes/den:ro
     healthcheck:
       test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /health/ready HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q '\"UP\"' <&3"]
       interval: 10s
