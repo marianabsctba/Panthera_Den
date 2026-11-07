@@ -5,7 +5,7 @@ import re
 import secrets
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 from den_api import permissoes
@@ -125,6 +125,20 @@ def listar_sessoes(request: Request, ativas: bool = False, sessao=Depends(exige(
         raise
     except Exception:
         raise HTTPException(status_code=503, detail="O bastion não respondeu.") from None
+
+
+@rotas.get("/api/sessoes/{sessao_id}/gravacao")
+def gravacao_da_sessao(sessao_id: UUID, request: Request, sessao=Depends(exige(permissoes.VER_SESSOES))):
+    """A gravação de terminal da sessão, para o player da console. Quem assistiu fica na auditoria."""
+    if str(sessao_id) not in {s["id"] for s in _sessoes_da_organizacao(request, sessao)}:
+        raise HTTPException(status_code=404)
+    terminais = [g for g in request.app.state.bastion.gravacoes(sessao_id) if g["kind"] == "Terminal"]
+    if not terminais:
+        raise HTTPException(status_code=404, detail="Esta sessão não tem gravação de terminal.")
+    conteudo = request.app.state.bastion.gravacao_em_asciicast(terminais[0]["id"])
+    with da_organizacao(request, sessao) as con:
+        auditar(con, request, sessao, "gravacao.assistida", "sessao_do_bastion", sessao_id)
+    return Response(conteudo, media_type="application/x-asciicast")
 
 
 @rotas.post("/api/sessoes/{sessao_id}/encerrar")

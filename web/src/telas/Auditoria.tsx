@@ -13,7 +13,7 @@ const ACOES: Record<string, string> = {
   "recurso.criado": "Criou recurso", "direito.criado": "Criou direito", "pedido.criado": "Pediu acesso", "pedido.aprovado": "Aprovou pedido",
   "pedido.negado": "Negou pedido", "acesso.concedido": "Acesso concedido", "acesso.revogado": "Acesso revogado", "acesso.vencido": "Acesso venceu",
   "organizacao.criada": "Criou organização", "instalacao.criada": "Instalação criada",
-  "chave.criada": "Criou chave de API", "chave.revogada": "Revogou chave de API", "sessao.encerrada": "Derrubou sessão no servidor",
+  "chave.criada": "Criou chave de API", "chave.revogada": "Revogou chave de API", "sessao.encerrada": "Derrubou sessão no servidor", "gravacao.assistida": "Assistiu gravação de sessão",
   "credencial.gravada": "Gravou senha de servidor no cofre", "credencial.apagada": "Apagou senha de servidor do cofre",
 };
 

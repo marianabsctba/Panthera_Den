@@ -75,8 +75,9 @@ async def cabecalhos(request: Request, chamada):
     chave = getattr(request.state, "chave_de_estilo", None)
     if chave:
         # A tela injeta uma tag de estilo: só aceita a que traz a chave desta resposta.
+        # O player das gravações roda o terminal em WebAssembly: libera só isso, não o eval de JavaScript.
         resposta.headers["Content-Security-Policy"] = (
-            f"default-src 'self'; style-src 'self' 'nonce-{chave}'; img-src 'self' data:; "
+            f"default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'nonce-{chave}'; img-src 'self' data:; "
             "frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
     resposta.headers["Cache-Control"] = "no-store" if request.url.path.startswith("/api/") else "no-cache"
     return resposta

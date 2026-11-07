@@ -5,6 +5,9 @@ Cada recurso do Den com servidor vira um alvo "den-<id do recurso>", e cada dire
 corta o acesso quando ela chega. Tudo é procurado pelo nome, então repetir a entrega não duplica nada.
 """
 
+import base64
+import json
+
 import httpx
 
 from den_trabalhador import cofre
@@ -111,3 +114,23 @@ class Bastion:
 
     def gravacoes(self, sessao_id):
         return self._pedir("GET", f"/sessions/{sessao_id}/recordings").json()
+
+    def gravacao_em_asciicast(self, gravacao_id, largura=120, altura=32):
+        """A gravação de terminal no formato do asciinema (v2), que qualquer player aberto toca.
+
+        Vai só o que o servidor mostrou na tela. O que a pessoa digitou fica de fora: senha digitada num sudo não
+        aparece na tela, mas apareceria na entrada.
+        """
+        r = self._pedir("GET", f"/recordings/{gravacao_id}/data")
+        eventos = []
+        for linha in r.text.splitlines():
+            if not linha.strip():
+                continue
+            item = json.loads(linha)
+            if "cols" in item:
+                largura, altura = (item["cols"], item["rows"]) if not eventos else (largura, altura)
+                eventos.append([item["time"], "r", f"{item['cols']}x{item['rows']}"])
+            elif "data" in item and str(item.get("stream", "Output")).lower() in ("output", "error", "1", "2"):
+                eventos.append([item["time"], "o", base64.b64decode(item["data"]).decode("utf-8", "replace")])
+        cabecalho = {"version": 2, "width": largura, "height": altura}
+        return "\n".join([json.dumps(cabecalho)] + [json.dumps(e, ensure_ascii=False) for e in eventos]) + "\n"

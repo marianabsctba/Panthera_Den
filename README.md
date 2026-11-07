@@ -27,7 +27,7 @@ O Den guarda quem existe em cada organização, o que cada um pode pedir, quem a
 - Servidor que só aceita senha: ela vai para o cofre uma vez, e o bastion a busca lá na hora de entrar. Ninguém a vê de volta, nem o Den.
 - O acesso aprovado vira um papel com validade no bastion, que corta sozinho no vencimento.
 - SSH só abre depois de a pessoa aprovar no navegador, já logada com autenticador.
-- Toda sessão é gravada. Revogar derruba a sessão aberta na hora, e a console mostra quem está dentro de qual servidor.
+- Toda sessão é gravada e pode ser assistida na console, só com o que apareceu na tela. Revogar derruba a sessão aberta na hora, e a console mostra quem está dentro de qual servidor.
 
 **Para os sistemas da organização**
 - Chave de API por organização, mostrada uma vez só.
@@ -89,13 +89,16 @@ Requer o mesmo ambiente da instalação. Os testes rodam contra os serviços ins
 
 ```bash
 sudo bash infra/subir.sh --email pessoa@exemplo.test
-sudo bash testes/rodar.sh testes/fase0/testar_base.py testes/fase1/testar_acesso_privilegiado.py
+sudo bash infra/laboratorio.sh
+sudo bash testes/rodar.sh testes/fase0/testar_base.py testes/fase1/testar_acesso_privilegiado.py testes/fase1/testar_sessao_gravada.py
 ```
+
+O `infra/laboratorio.sh` sobe um servidor SSH de laboratório em `127.0.0.1:2242`, já conhecido pelo bastion, para experimentar o acesso privilegiado sem mexer em servidor de verdade.
 
 | Pasta | O que cobre |
 |---|---|
 | `testes/fase0` | entrada pelo provedor, isolamento, perfis, pedidos, motor de autorização, vencimento, desligamento e auditoria |
-| `testes/fase1` | contas no provedor, autenticador obrigatório, chaves de API, acesso privilegiado pelo bastion e senhas no cofre |
+| `testes/fase1` | contas no provedor, autenticador obrigatório, chaves de API, acesso privilegiado pelo bastion, senhas no cofre e uma sessão SSH de verdade, do pedido à gravação |
 
 A console fica em `web/`. Para mexer nela com recarga automática:
 

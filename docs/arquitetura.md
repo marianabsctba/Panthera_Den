@@ -128,6 +128,8 @@ Concluída, e coberta por `testes/fase1/testar_acesso_privilegiado.py`:
 - [x] Cofre (OpenBao) para servidor que só aceita senha: gravada uma vez pela console, guardada em `den/<organização>/<servidor>`, lida pelo bastion na hora de entrar.
 - [x] Duas credenciais no cofre, por AppRole: a do Den só grava e apaga, a do bastion só lê, e nenhuma lista. A do bastion ainda é presa ao caminho `den/` do lado do bastion.
 - [x] Cofre destranca sozinho ao reiniciar.
+- [x] Sessão SSH de ponta a ponta (`testes/fase1/testar_sessao_gravada.py`): login no bastion pelo provedor, SSH aprovado no navegador, comando no servidor, revogação derrubando a sessão e a gravação assistida pela console.
+- [x] Gravação na console em asciicast, só com a saída do terminal: o que a pessoa digita, como uma senha de sudo, fica de fora. Assistir fica na auditoria.
 
 Decisões:
 
@@ -137,7 +139,6 @@ Decisões:
 
 Limites:
 
-- A sessão SSH de ponta a ponta (entrar num servidor pelo bastion, aprovar no navegador, ver a gravação) ainda não tem teste automático: o teste confere papel, validade, política de credencial e o login do bastion pelo provedor.
 - O cofre guarda a senha, mas ainda não a troca sozinho no servidor. A rotação depende de um agente no servidor ou de um motor de segredos dinâmicos (bancos), e fica para depois.
 - O destrave automático usa chave estática num arquivo do servidor: quem tem o disco inteiro tem a chave. Em produção, troque o bloco `seal` de `infra/cofre/den.hcl` por KMS, PKCS#11 ou o transit de outro cofre.
 - O token raiz do cofre fica no `.env` do root, para o instalador reaplicar a configuração. Em produção, revogue-o depois de instalar e gere outro pela chave de recuperação quando precisar.
