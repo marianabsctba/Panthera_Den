@@ -109,14 +109,15 @@ PY
   chown -R 1000:0 "$DESTINO/keycloak"
   chmod 700 "$DESTINO/keycloak"
   chmod 600 "$DESTINO/keycloak/den.json"
-  umask 077
-  cat >"$DESTINO/primeiro-acesso.txt" <<TXT
+  # Só este arquivo nasce fechado: a máscara não pode vazar para o resto da instalação.
+  (umask 077; cat >"$DESTINO/primeiro-acesso.txt" <<TXT
 Endereço: $PUBLICO
 E-mail:   $EMAIL
 Senha temporária: $SENHA_INICIAL
 
 Na primeira entrada o provedor pede uma senha nova e o autenticador. Apague este arquivo depois.
 TXT
+  )
   echo "Primeiro acesso em $DESTINO/primeiro-acesso.txt"
 fi
 

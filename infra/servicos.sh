@@ -2,6 +2,7 @@
 # Instala o código em /opt/panthera-den/app, separa os segredos por serviço e liga tudo no systemd.
 # Cada serviço lê só as chaves de que precisa, e roda como um usuário sem login.
 set -euo pipefail
+umask 022
 
 RAIZ="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
 DESTINO="/opt/panthera-den"
@@ -14,12 +15,13 @@ mkdir -p "$APP"
 rm -rf "$APP/api" "$APP/trabalhador"
 cp -r "$RAIZ/api" "$RAIZ/trabalhador" "$APP/"
 chown -R root:root "$APP"
-chmod -R go-w "$APP"
+chmod -R u=rwX,go=rX "$APP"
 chmod 711 "$DESTINO"
 
 [ -x "$PY" ] || python3.12 -m venv "$DESTINO/venv"
 "$PY" -m pip install -q --upgrade pip
 "$PY" -m pip install -q -r "$APP/api/requirements.txt" -r "$APP/trabalhador/requirements.txt"
+chmod -R u=rwX,go=rX "$DESTINO/venv"
 
 # Segredos por serviço: a API não tem a senha do trabalhador, e o trabalhador não tem a do login.
 mkdir -p "$DESTINO/segredos"
