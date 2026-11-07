@@ -6,7 +6,7 @@ Identidade, governança e acesso privilegiado (IAM, IGA e PAM) open source, para
 
 O Den guarda quem existe em cada organização, o que cada um pode pedir, quem aprovou e até quando o acesso vale. O login fica num provedor de identidade de verdade e a resposta "pode ou não pode" fica num motor de autorização feito para milhões de consultas: o Den decide e registra, e os dois aplicam. Tudo numa tela só, em português, com várias organizações isoladas na mesma instalação.
 
-**Estado:** em construção. As fases 0 (a base) e 1 (acesso privilegiado) estão prontas e testadas; as seguintes estão em [docs/arquitetura.md](docs/arquitetura.md).
+**Estado:** em construção. As fases 0 (a base), 1 (acesso privilegiado) e 2 (governança) estão prontas e testadas; as seguintes estão em [docs/arquitetura.md](docs/arquitetura.md).
 
 ## O que faz
 
@@ -28,6 +28,12 @@ O Den guarda quem existe em cada organização, o que cada um pode pedir, quem a
 - O acesso aprovado vira um papel com validade no bastion, que corta sozinho no vencimento.
 - SSH só abre depois de a pessoa aprovar no navegador, já logada com autenticador. A aprovação é na tela **Meus servidores** do Den, com o código de segurança que o terminal mostra; o bastion não tem tela própria para quem usa.
 - Toda sessão é gravada e pode ser assistida na console, só com o que apareceu na tela. Revogar derruba a sessão aberta na hora, e a console mostra quem está dentro de qual servidor.
+
+**Governança (IGA)**
+- Papéis: pacotes de direitos. Papel automático vai para quem é da área, e sai quando a pessoa muda de área; acesso privilegiado não entra em papel.
+- Entrada, mudança de área e saída: quem chega numa área já recebe o que ela usa, quem muda troca os papéis numa transação só, e quem sai perde tudo.
+- Segregação de funções: pares de direitos que não ficam com a mesma pessoa. O Den barra o pedido, a aprovação ou o papel que juntaria os dois, e mostra quem já estava em conflito.
+- Revisões de acesso: cada acesso vai para o gestor da pessoa (ou para quem responde pela máquina ou pelo agente) manter ou tirar. Ninguém revisa o próprio acesso, e no prazo vale a regra escolhida para quem não respondeu.
 
 **Para os sistemas da organização**
 - Chave de API por organização, mostrada uma vez só.
@@ -90,7 +96,8 @@ Requer o mesmo ambiente da instalação. Os testes rodam contra os serviços ins
 ```bash
 sudo bash infra/subir.sh --email pessoa@exemplo.test
 sudo bash infra/laboratorio.sh
-sudo bash testes/rodar.sh testes/fase0/testar_base.py testes/fase1/testar_acesso_privilegiado.py testes/fase1/testar_sessao_gravada.py
+sudo bash testes/rodar.sh testes/fase0/testar_base.py testes/fase1/testar_acesso_privilegiado.py testes/fase1/testar_sessao_gravada.py \
+  testes/fase2/testar_governanca.py
 ```
 
 O `infra/laboratorio.sh` sobe um servidor SSH de laboratório em `127.0.0.1:2242`, já conhecido pelo bastion, para experimentar o acesso privilegiado sem mexer em servidor de verdade.
@@ -99,6 +106,7 @@ O `infra/laboratorio.sh` sobe um servidor SSH de laboratório em `127.0.0.1:2242
 |---|---|
 | `testes/fase0` | entrada pelo provedor, isolamento, perfis, pedidos, motor de autorização, vencimento, desligamento e auditoria |
 | `testes/fase1` | contas no provedor, autenticador obrigatório, chaves de API, acesso privilegiado pelo bastion, senhas no cofre e uma sessão SSH de verdade, do pedido à gravação |
+| `testes/fase2` | papéis, entrada e mudança de área, segregação de funções e revisões de acesso |
 
 A console fica em `web/`. Para mexer nela com recarga automática:
 

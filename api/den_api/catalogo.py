@@ -9,7 +9,7 @@ import psycopg
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from den_api import acessos, permissoes
+from den_api import acessos, governanca, permissoes
 from den_api.nucleo import TAMANHO_DA_PAGINA, auditar, avisar_saida, da_organizacao, exige
 
 rotas = APIRouter()
@@ -27,6 +27,9 @@ class NovaIdentidade(BaseModel):
     perfil: Literal["administrador", "aprovador", "auditor", "membro"] = "membro"
     finalidade: str | None = Field(default=None, max_length=500)
     dias_de_validade: int | None = Field(default=None, ge=1, le=400)
+    departamento: str | None = Field(default=None, min_length=1, max_length=120)
+    cargo: str | None = Field(default=None, min_length=1, max_length=120)
+    gestor_id: UUID | None = None
 
 
 class NovoEstado(BaseModel):
@@ -57,9 +60,10 @@ def listar_identidades(request: Request, tipo: str = "", busca: str = "", depois
     with da_organizacao(request, sessao) as con:
         linhas = con.execute(f"""
             SELECT i.id, i.tipo, i.nome, i.email, i.externo_id, i.perfil, i.estado, i.expira_em, i.finalidade, i.criada_em,
+                   i.departamento, i.cargo, i.gestor_id, g.nome AS gestor,
                    d.id AS dono_id, d.nome AS dono, d.estado AS estado_do_dono,
                    (SELECT count(*) FROM concessoes c WHERE c.identidade_id = i.id AND c.revogada_em IS NULL) AS acessos
-              FROM identidades i LEFT JOIN identidades d ON d.id = i.dono_id
+              FROM identidades i LEFT JOIN identidades d ON d.id = i.dono_id LEFT JOIN identidades g ON g.id = i.gestor_id
               {onde} ORDER BY i.nome, i.id LIMIT {TAMANHO_DA_PAGINA + 1}""", valores).fetchall()
     proxima = None
     if len(linhas) > TAMANHO_DA_PAGINA:
@@ -103,12 +107,17 @@ def criar_identidade(dados: NovaIdentidade, request: Request, sessao=Depends(exi
         try:
             with con.transaction():
                 linha = con.execute(
-                    """INSERT INTO identidades (organizacao_id, tipo, nome, email, externo_id, dono_id, perfil, finalidade, expira_em)
-                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, now() + %s) RETURNING id""",
+                    """INSERT INTO identidades (organizacao_id, tipo, nome, email, externo_id, dono_id, perfil, finalidade, expira_em,
+                                                departamento, cargo, gestor_id)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, now() + %s, %s, %s, %s) RETURNING id""",
                     (sessao["organizacao_id"], dados.tipo, dados.nome.strip(), dados.email, sujeito, dados.dono_id,
-                     dados.perfil, dados.finalidade, validade)).fetchone()
+                     dados.perfil, dados.finalidade, validade, dados.departamento if dados.tipo == "pessoa" else None,
+                     dados.cargo if dados.tipo == "pessoa" else None, dados.gestor_id if dados.tipo == "pessoa" else None)).fetchone()
         except psycopg.errors.UniqueViolation:
             raise HTTPException(status_code=409, detail="Já existe uma identidade com este e-mail ou identificador.") from None
+        # Entrada: quem chega numa área já recebe os papéis automáticos dela.
+        if dados.tipo == "pessoa" and dados.departamento:
+            governanca.recalcular_area(con, request, sessao, linha["id"])
         auditar(con, request, sessao, "identidade.criada", "identidade", linha["id"],
                 {"tipo": dados.tipo, "nome": dados.nome, "perfil": dados.perfil, "dono_id": str(dados.dono_id) if dados.dono_id else None,
                  "conta_nova_no_provedor": senha is not None})

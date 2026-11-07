@@ -147,9 +147,25 @@ Limites:
 
 ### Fase 2: governança (IGA)
 
-- midPoint para conectores e provisionamento.
-- Entrada, mudança e saída vindas do RH (SCIM).
-- Revisões periódicas de acesso e segregação de funções.
+Concluída, e coberta por `testes/fase2/testar_governanca.py`:
+
+- [x] Papéis como pacotes de direitos, manuais ou automáticos por área. Concessão que veio de papel sai quando o papel sai; a que veio de pedido fica.
+- [x] Acesso privilegiado e acesso com prazo não entram em papel: esses só por pedido, com aprovação.
+- [x] Área, cargo e gestor de cada pessoa. Entrada com os papéis da área, mudança de área trocando os papéis automáticos numa transação, saída tirando tudo (fase 0).
+- [x] Segregação de funções preventiva: pedido, aprovação e papel conferem as regras antes de conceder. E a detectiva: a lista de quem já estava em conflito.
+- [x] Revisões de acesso por campanha (todos os acessos, só os privilegiados ou um recurso), com revisor por gestor ou por responsável, motivo obrigatório para tirar, encerramento manual e pelo prazo, com a regra de quem não respondeu.
+- [x] Tudo na trilha de auditoria.
+
+Decisão:
+
+- **A governança mora no Den, não no midPoint.** As regras (papéis, segregação, revisão) dependem do catálogo e das concessões que já estão no Den, com o mesmo isolamento por organização e a mesma entrega ao motor e ao bastion. O midPoint entra quando o Den precisar provisionar sistemas de fora (AD, ERP, SaaS): é a camada de conectores, não a de regras.
+
+Ainda falta:
+
+- Entrada, mudança e saída vindas do RH por SCIM, em vez da tela.
+- Conectores para provisionar sistemas de fora (midPoint ou conectores próprios).
+- Segregação entre papéis e regras com mais de dois direitos.
+- Lembretes de revisão por e-mail.
 
 ### Fase 3: máquinas e agentes
 

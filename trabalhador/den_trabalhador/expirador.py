@@ -1,4 +1,4 @@
-"""Vence as concessões com prazo: marca no Den, avisa o motor de autorização e registra na auditoria.
+"""Vence as concessões com prazo e encerra as revisões de acesso que passaram do prazo.
 
     DEN_ENV=/opt/panthera-den/.env python -m den_trabalhador.expirador
 
@@ -21,33 +21,64 @@ log = logging.getLogger("den_expirador")
 parar = False
 
 
+def _avisar_retirada(con, c, ator, acao, extra):
+    """Depois de marcar a concessão como retirada: avisa o motor, o bastion (se for servidor) e registra na auditoria."""
+    dados = {"concessao_id": str(c["id"]), "identidade_id": str(c["identidade_id"]), "direito_id": str(c["direito_id"])}
+    con.execute("INSERT INTO saida (organizacao_id, tipo, chave, dados) VALUES (%s, 'autorizacao.retirar', %s, %s)",
+                (c["organizacao_id"], f"{c['identidade_id']}:{c['direito_id']}", Jsonb(dados)))
+    # O bastion já corta sozinho no vencimento; a retirada derruba a sessão que ainda estiver aberta.
+    alvo = con.execute(
+        """SELECT i.email, r.id AS recurso_id, d.id AS direito_id FROM identidades i, direitos d JOIN recursos r ON r.id = d.recurso_id
+            WHERE i.id = %s AND d.id = %s AND r.alvo_host IS NOT NULL AND i.email IS NOT NULL""",
+        (c["identidade_id"], c["direito_id"])).fetchone()
+    if alvo:
+        con.execute("INSERT INTO saida (organizacao_id, tipo, chave, dados) VALUES (%s, 'bastion.retirar', %s, %s)",
+                    (c["organizacao_id"], f"bastion:{c['identidade_id']}:{c['direito_id']}",
+                     Jsonb({**dados, "email": alvo["email"], "recurso": {"id": str(alvo["recurso_id"])}, "direito": {"id": str(alvo["direito_id"])}})))
+    con.execute("""INSERT INTO auditoria (organizacao_id, ator, acao, alvo_tipo, alvo_id, dados)
+                   VALUES (%s, %s, %s, 'concessao', %s, %s)""", (c["organizacao_id"], ator, acao, str(c["id"]), Jsonb({**dados, **extra})))
+
+
+def vencer_concessoes(con):
+    vencidas = con.execute(f"""
+        WITH alvo AS (
+          SELECT id FROM concessoes WHERE revogada_em IS NULL AND expira_em <= now()
+           ORDER BY expira_em LIMIT {LOTE} FOR UPDATE SKIP LOCKED)
+        UPDATE concessoes c SET revogada_em = now(), motivo_da_revogacao = 'venceu o prazo'
+          FROM alvo WHERE c.id = alvo.id
+        RETURNING c.id, c.organizacao_id, c.identidade_id, c.direito_id, c.expira_em""").fetchall()
+    for c in vencidas:
+        _avisar_retirada(con, c, "Den: prazo", "acesso.vencido", {"expira_em": c["expira_em"].isoformat()})
+    return len(vencidas)
+
+
+def encerrar_campanhas(con):
+    """Campanha de revisão que passou do prazo: quem não respondeu segue a regra dela (revogar ou manter)."""
+    campanhas = con.execute("""SELECT id, organizacao_id, nome, sem_resposta FROM campanhas WHERE estado = 'aberta' AND prazo <= now()
+                                ORDER BY prazo LIMIT 20 FOR UPDATE SKIP LOCKED""").fetchall()
+    for campanha in campanhas:
+        pendentes = con.execute("""UPDATE revisoes SET decisao = %s, decidida_em = now(), decidida_por = 'Den: prazo'
+                                    WHERE campanha_id = %s AND decisao IS NULL RETURNING concessao_id""",
+                                (campanha["sem_resposta"], campanha["id"])).fetchall()
+        retiradas = []
+        if campanha["sem_resposta"] == "revogar" and pendentes:
+            retiradas = con.execute(
+                """UPDATE concessoes SET revogada_em = now(), motivo_da_revogacao = %s
+                    WHERE id = ANY(%s) AND revogada_em IS NULL RETURNING id, organizacao_id, identidade_id, direito_id""",
+                (f"revisão {campanha['nome']}: sem resposta no prazo", [p["concessao_id"] for p in pendentes])).fetchall()
+            for c in retiradas:
+                _avisar_retirada(con, c, "Den: prazo da revisão", "acesso.revogado", {"campanha_id": str(campanha["id"]), "motivo": "sem resposta"})
+        con.execute("UPDATE campanhas SET estado = 'encerrada', encerrada_em = now() WHERE id = %s", (campanha["id"],))
+        con.execute("""INSERT INTO auditoria (organizacao_id, ator, acao, alvo_tipo, alvo_id, dados)
+                       VALUES (%s, 'Den: prazo da revisão', 'campanha.encerrada', 'campanha', %s, %s)""",
+                    (campanha["organizacao_id"], str(campanha["id"]),
+                     Jsonb({"sem_resposta": len(pendentes), "regra": campanha["sem_resposta"], "acessos_retirados": len(retiradas)})))
+    return len(campanhas)
+
+
 def uma_volta(banco):
     with banco.connection() as con, con.transaction():
-        vencidas = con.execute(f"""
-            WITH alvo AS (
-              SELECT id FROM concessoes WHERE revogada_em IS NULL AND expira_em <= now()
-               ORDER BY expira_em LIMIT {LOTE} FOR UPDATE SKIP LOCKED)
-            UPDATE concessoes c SET revogada_em = now(), motivo_da_revogacao = 'venceu o prazo'
-              FROM alvo WHERE c.id = alvo.id
-            RETURNING c.id, c.organizacao_id, c.identidade_id, c.direito_id, c.expira_em""").fetchall()
-        for c in vencidas:
-            dados = {"concessao_id": str(c["id"]), "identidade_id": str(c["identidade_id"]), "direito_id": str(c["direito_id"])}
-            con.execute("INSERT INTO saida (organizacao_id, tipo, chave, dados) VALUES (%s, 'autorizacao.retirar', %s, %s)",
-                        (c["organizacao_id"], f"{c['identidade_id']}:{c['direito_id']}", Jsonb(dados)))
-            # O bastion já corta sozinho no vencimento; a retirada derruba a sessão que ainda estiver aberta.
-            alvo = con.execute(
-                """SELECT i.email, r.id AS recurso_id, d.id AS direito_id FROM identidades i, direitos d JOIN recursos r ON r.id = d.recurso_id
-                    WHERE i.id = %s AND d.id = %s AND r.alvo_host IS NOT NULL AND i.email IS NOT NULL""",
-                (c["identidade_id"], c["direito_id"])).fetchone()
-            if alvo:
-                con.execute("INSERT INTO saida (organizacao_id, tipo, chave, dados) VALUES (%s, 'bastion.retirar', %s, %s)",
-                            (c["organizacao_id"], f"bastion:{c['identidade_id']}:{c['direito_id']}",
-                             Jsonb({**dados, "email": alvo["email"], "recurso": {"id": str(alvo["recurso_id"])}, "direito": {"id": str(alvo["direito_id"])}})))
-            con.execute(
-                """INSERT INTO auditoria (organizacao_id, ator, acao, alvo_tipo, alvo_id, dados)
-                   VALUES (%s, 'Den: prazo', 'acesso.vencido', 'concessao', %s, %s)""",
-                (c["organizacao_id"], str(c["id"]), Jsonb({**dados, "expira_em": c["expira_em"].isoformat()})))
-        return len(vencidas)
+        return vencer_concessoes(con) + encerrar_campanhas(con)
 
 
 def main():

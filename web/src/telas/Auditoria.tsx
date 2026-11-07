@@ -14,6 +14,10 @@ const ACOES: Record<string, string> = {
   "pedido.negado": "Negou pedido", "acesso.concedido": "Acesso concedido", "acesso.revogado": "Acesso revogado", "acesso.vencido": "Acesso venceu",
   "organizacao.criada": "Criou organização", "instalacao.criada": "Instalação criada",
   "chave.criada": "Criou chave de API", "chave.revogada": "Revogou chave de API", "sessao.encerrada": "Derrubou sessão no servidor", "gravacao.assistida": "Assistiu gravação de sessão",
+  "papel.criado": "Criou papel", "papel.atribuido": "Atribuiu papel", "papel.removido": "Tirou papel", "papel.direito_incluido": "Incluiu direito no papel",
+  "papel.direito_retirado": "Tirou direito do papel", "identidade.movida": "Mudou de área", "segregacao.criada": "Criou regra de segregação",
+  "segregacao.apagada": "Apagou regra de segregação", "campanha.aberta": "Abriu revisão de acesso", "campanha.encerrada": "Encerrou revisão de acesso",
+  "revisao.manter": "Manteve acesso na revisão", "revisao.revogar": "Tirou acesso na revisão",
   "credencial.gravada": "Gravou senha de servidor no cofre", "credencial.apagada": "Apagou senha de servidor do cofre",
 };
 

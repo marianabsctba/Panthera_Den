@@ -1,8 +1,8 @@
 import { Alert, AppShell, Avatar, Box, Burger, Center, Group, Loader, Menu, ScrollArea, Text, UnstyledButton } from "@mantine/core";
 import { useDisclosure } from "@mantine/hooks";
 import {
-  IconApi, IconBuildingSkyscraper, IconChartHistogram, IconChevronDown, IconDatabase, IconKey, IconLogout, IconServer2, IconShieldLock, IconTerminal2,
-  IconUsers,
+  IconApi, IconBuildingSkyscraper, IconChartHistogram, IconChecklist, IconChevronDown, IconDatabase, IconHierarchy2, IconKey, IconLogout, IconScale, IconServer2,
+  IconShieldLock, IconTerminal2, IconUsers,
 } from "@tabler/icons-react";
 import { Component, useEffect, useState, type ComponentType, type ReactNode } from "react";
 
@@ -17,6 +17,9 @@ import { Chaves } from "./telas/Chaves";
 import { Identidades } from "./telas/Identidades";
 import { Organizacoes } from "./telas/Organizacoes";
 import { Panorama } from "./telas/Panorama";
+import { Papeis } from "./telas/Papeis";
+import { Revisoes } from "./telas/Revisoes";
+import { Segregacao } from "./telas/Segregacao";
 import { Servidores } from "./telas/Servidores";
 import { Sessoes } from "./telas/Sessoes";
 
@@ -36,6 +39,9 @@ const GRUPOS: { titulo: string; itens: Item[] }[] = [
     { id: "sessoes", rotulo: "Sessões nos servidores", icone: IconTerminal2, permissao: "ver_sessoes", tela: Sessoes },
   ] },
   { titulo: "Governança", itens: [
+    { id: "revisoes", rotulo: "Revisões de acesso", icone: IconChecklist, permissao: "ver_catalogo", tela: Revisoes },
+    { id: "papeis", rotulo: "Papéis", icone: IconHierarchy2, permissao: "ver_catalogo", tela: Papeis },
+    { id: "segregacao", rotulo: "Segregação de funções", icone: IconScale, permissao: "ver_catalogo", tela: Segregacao },
     { id: "auditoria", rotulo: "Auditoria", icone: IconDatabase, permissao: "ver_auditoria", tela: Auditoria },
   ] },
   { titulo: "Administrar", itens: [

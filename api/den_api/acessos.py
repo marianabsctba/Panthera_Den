@@ -12,7 +12,7 @@ import psycopg
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from den_api import permissoes
+from den_api import permissoes, segregacao
 from den_api.nucleo import TAMANHO_DA_PAGINA, auditar, avisar_saida, chave_da_autorizacao, da_organizacao, exige
 
 rotas = APIRouter()
@@ -52,14 +52,14 @@ def _avisar_bastion(con, organizacao_id, tipo, identidade_id, direito_id, conces
     })
 
 
-def conceder(con, request, sessao, pedido_id, identidade, direito, duracao):
+def conceder(con, request, sessao, pedido_id, identidade, direito, duracao, atribuicao_id=None):
     """Grava a concessão e o aviso ao motor de autorização na mesma transação."""
     linha = con.execute(
-        """INSERT INTO concessoes (organizacao_id, identidade_id, direito_id, pedido_id, expira_em)
-           VALUES (%s, %s, %s, %s, CASE WHEN %s::interval IS NULL AND %s::timestamptz IS NULL THEN NULL
-                                        ELSE least(now() + %s::interval, %s::timestamptz) END)
+        """INSERT INTO concessoes (organizacao_id, identidade_id, direito_id, pedido_id, atribuicao_id, expira_em)
+           VALUES (%s, %s, %s, %s, %s, CASE WHEN %s::interval IS NULL AND %s::timestamptz IS NULL THEN NULL
+                                            ELSE least(now() + %s::interval, %s::timestamptz) END)
            RETURNING id, expira_em""",
-        (sessao["organizacao_id"], identidade["id"], direito["id"], pedido_id, duracao, identidade["expira_em"],
+        (sessao["organizacao_id"], identidade["id"], direito["id"], pedido_id, atribuicao_id, duracao, identidade["expira_em"],
          duracao, identidade["expira_em"])).fetchone()
     avisar_saida(con, sessao["organizacao_id"], "autorizacao.conceder", chave_da_autorizacao(identidade["id"], direito["id"]), {
         "concessao_id": str(linha["id"]), "identidade_id": str(identidade["id"]), "direito_id": str(direito["id"]),
@@ -70,6 +70,7 @@ def conceder(con, request, sessao, pedido_id, identidade, direito, duracao):
     auditar(con, request, sessao, "acesso.concedido", "concessao", linha["id"], {
         "identidade_id": str(identidade["id"]), "direito_id": str(direito["id"]), "pedido_id": str(pedido_id) if pedido_id else None,
         "expira_em": linha["expira_em"].isoformat() if linha["expira_em"] else None, "privilegiado": direito["privilegiado"],
+        "atribuicao_id": str(atribuicao_id) if atribuicao_id else None,
     })
     return linha
 
@@ -133,6 +134,7 @@ def pedir(dados: NovoPedido, request: Request, chave: str | None = Header(defaul
         if con.execute("SELECT 1 FROM concessoes WHERE identidade_id = %s AND direito_id = %s AND revogada_em IS NULL",
                        (para, direito["id"])).fetchone():
             raise HTTPException(status_code=409, detail="Este acesso já está concedido.")
+        segregacao.barrar(con, para, [direito["id"]])
         automatico = not direito["exige_aprovacao"]
         try:
             with con.transaction():
@@ -196,6 +198,8 @@ def decidir(pedido_id: UUID, dados: Decisao, request: Request, sessao=Depends(ex
             raise HTTPException(status_code=403, detail="Quem pede, recebe ou responde pela identidade não decide o próprio pedido.")
         if dados.aprovar:
             alvo = _identidade_valida(con, pedido["identidade_id"])
+            # Entre o pedido e a decisão a pessoa pode ter ganhado outro acesso: confere de novo.
+            segregacao.barrar(con, pedido["identidade_id"], [pedido["direito_id"]])
             direito = con.execute("SELECT id, privilegiado FROM direitos WHERE id = %s", (pedido["direito_id"],)).fetchone()
         con.execute("UPDATE pedidos SET estado = %s, decidido_por = %s, decidido_em = now(), motivo_da_decisao = %s WHERE id = %s",
                     ("aprovado" if dados.aprovar else "negado", eu, dados.motivo.strip() or None, pedido_id))
