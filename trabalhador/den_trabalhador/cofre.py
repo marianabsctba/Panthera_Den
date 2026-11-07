@@ -29,6 +29,11 @@ class Cofre:
     def do_env(cls, valores):
         return cls(valores["DEN_COFRE_ENDERECO"], valores["DEN_COFRE_API_PAPEL"], valores["DEN_COFRE_API_SEGREDO"])
 
+    @classmethod
+    def da_rotacao(cls, valores):
+        """O login do rotacionador: o único que lê a senha atual e grava a nova."""
+        return cls(valores["DEN_COFRE_ENDERECO"], valores["DEN_COFRE_ROTACAO_PAPEL"], valores["DEN_COFRE_ROTACAO_SEGREDO"])
+
     def _cabecalho(self):
         if not self._token or time.monotonic() > self._vence:
             r = self.http.post("/auth/approle/login", json={"role_id": self.papel, "secret_id": self.segredo})
@@ -37,9 +42,17 @@ class Cofre:
             self._token, self._vence = auth["client_token"], time.monotonic() + auth["lease_duration"] - 60
         return {"X-Vault-Token": self._token}
 
-    def guardar(self, organizacao_id, recurso_id, senha):
-        r = self.http.post(f"/{MONTAGEM}/data/{caminho(organizacao_id, recurso_id)}", headers=self._cabecalho(), json={"data": {"senha": senha}})
+    def guardar(self, organizacao_id, recurso_id, senha, **outros):
+        r = self.http.post(f"/{MONTAGEM}/data/{caminho(organizacao_id, recurso_id)}", headers=self._cabecalho(),
+                           json={"data": {"senha": senha, **outros}})
         r.raise_for_status()
+
+    def ler(self, organizacao_id, recurso_id):
+        r = self.http.get(f"/{MONTAGEM}/data/{caminho(organizacao_id, recurso_id)}", headers=self._cabecalho())
+        if r.status_code == 404:
+            return None
+        r.raise_for_status()
+        return r.json()["data"]["data"]
 
     def apagar(self, organizacao_id, recurso_id):
         """Apaga todas as versões: credencial removida não volta pelo histórico."""

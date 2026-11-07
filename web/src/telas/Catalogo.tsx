@@ -1,12 +1,14 @@
-import { Alert, Badge, Button, Code, Group, Modal, NumberInput, PasswordInput, SegmentedControl, Select, Stack, Switch, Table, Text, TextInput } from "@mantine/core";
+import { Alert, Badge, Button, Code, Drawer, Group, Modal, NumberInput, PasswordInput, SegmentedControl, Select, Stack, Switch, Table, Text, TextInput } from "@mantine/core";
 import { useState } from "react";
 
 import { detalhe, enviar, pedir, useDados, useEu, usePode } from "../api";
-import { Cabecalho, Carregando, Data, Painel, Privilegiado, Vazio } from "../componentes";
+import { Cabecalho, Carregando, Data, Estado, Painel, Privilegiado, Tabela, Vazio } from "../componentes";
 import { TIPOS_DE_RECURSO } from "../formato";
 
 export interface Direito { id: string; recurso_id: string; nome: string; privilegiado: boolean; exige_aprovacao: boolean; horas_maximas: number | null; vigentes: number }
-export interface Recurso { id: string; tipo: string; nome: string; criado_em: string; alvo_host: string | null; alvo_porta: number | null; alvo_usuario: string | null; alvo_autenticacao: string; credencial_gravada_em: string | null; direitos: Direito[] }
+export interface Recurso { id: string; tipo: string; nome: string; criado_em: string; alvo_host: string | null; alvo_porta: number | null; alvo_usuario: string | null; alvo_autenticacao: string; credencial_gravada_em: string | null;
+  credencial_trocada_em: string | null; rotacao_dias: number | null; rotacionar_apos_uso: boolean; ultima_troca: string | null; erro_da_ultima_troca: string | null;
+  direitos: Direito[] }
 
 function NovoRecurso({ aberto, aoFechar, aoCriar }: { aberto: boolean; aoFechar: () => void; aoCriar: () => void }) {
   const [tipo, setTipo] = useState("aplicacao");
@@ -16,11 +18,13 @@ function NovoRecurso({ aberto, aoFechar, aoCriar }: { aberto: boolean; aoFechar:
   const [porta, setPorta] = useState<number | string>(22);
   const [usuario, setUsuario] = useState("");
   const [autenticacao, setAutenticacao] = useState("chave");
+  const [diasDeRotacao, setDiasDeRotacao] = useState<number | string>(30);
   const [erro, setErro] = useState<string | null>(null);
   const criar = async () => {
     setErro(null);
     const alvo = tipo === "servidor" && bastion
-      ? { alvo_host: host.trim(), alvo_porta: Number(porta), alvo_usuario: usuario.trim(), alvo_autenticacao: autenticacao } : {};
+      ? { alvo_host: host.trim(), alvo_porta: Number(porta), alvo_usuario: usuario.trim(), alvo_autenticacao: autenticacao,
+          rotacao_dias: Number(diasDeRotacao) || null } : {};
     const r = await enviar("/api/recursos", { tipo, nome, ...alvo });
     if (!r.ok) {
       setErro(await detalhe(r));
@@ -51,7 +55,11 @@ function NovoRecurso({ aberto, aoFechar, aoCriar }: { aberto: boolean; aoFechar:
                   data={[{ value: "chave", label: "Chave do bastion" }, { value: "senha", label: "Senha no cofre" }]} />
                 <Text size="xs" c="dimmed">{autenticacao === "chave"
                   ? "O servidor aceita a chave pública do bastion. Nenhuma senha circula."
-                  : "A senha fica no cofre e o bastion a busca na hora de entrar. Ninguém a vê de volta."}</Text>
+                  : "A senha fica no cofre e o bastion a busca na hora de entrar. Ninguém a vê de volta, e o Den a troca sozinho."}</Text>
+                {autenticacao === "senha" && (
+                  <NumberInput label="Trocar a senha a cada (dias)" description="Além disso, ela é trocada depois de cada uso." min={1} max={365}
+                    value={diasDeRotacao} onChange={setDiasDeRotacao} />
+                )}
               </Stack>
             )}
           </>
@@ -96,6 +104,78 @@ function NovoDireito({ recurso, aoFechar, aoCriar }: { recurso: Recurso | null; 
         </Group>
       </Stack>
     </Modal>
+  );
+}
+
+interface Troca { id: string; motivo: string; estado: string; pedida_por: string; pedida_em: string; feita_em: string | null; tentativas: number; erro: string | null }
+const MOTIVOS_DA_TROCA: Record<string, string> = { manual: "Pedida na hora", apos_uso: "Depois do uso", prazo: "Prazo" };
+
+/** O estado da senha do servidor no cofre e o que o Den faz com ela: quando trocou, a regra, e a troca na hora. */
+function SenhaDoServidor({ recurso, gerir, aoGravar, aoMudar }: { recurso: Recurso; gerir: boolean; aoGravar: () => void; aoMudar: () => void }) {
+  const [historico, setHistorico] = useState(false);
+  const [regra, setRegra] = useState(false);
+  const [dias, setDias] = useState<number | string>(recurso.rotacao_dias ?? "");
+  const [aposUso, setAposUso] = useState(recurso.rotacionar_apos_uso);
+  const [aviso, setAviso] = useState<string | null>(null);
+  const trocas = useDados<Troca[]>(historico ? `/api/recursos/${recurso.id}/rotacoes` : null);
+  const ultima = recurso.credencial_trocada_em ?? recurso.credencial_gravada_em;
+  const trocarAgora = async () => {
+    const r = await enviar(`/api/recursos/${recurso.id}/trocar-senha`);
+    setAviso(r.ok ? "Troca na fila: em alguns segundos a senha nova está no cofre." : await detalhe(r));
+    setTimeout(aoMudar, 8000);
+  };
+  const salvarRegra = async () => {
+    await pedir(`/api/recursos/${recurso.id}/rotacao`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ dias: Number(dias) || null, apos_uso: aposUso }) });
+    setRegra(false);
+    aoMudar();
+  };
+  if (!recurso.credencial_gravada_em) {
+    return (
+      <Group gap="xs" mb="xs">
+        <Text size="xs" c="orange.4">◆ A senha ainda não foi gravada no cofre: ninguém entra até ela existir.</Text>
+        {gerir && <Button size="xs" variant="subtle" onClick={aoGravar}>Gravar senha</Button>}
+      </Group>
+    );
+  }
+  return (
+    <Stack gap={4} mb="xs">
+      <Group gap="xs">
+        <Text size="xs" c="dimmed">
+          Senha no cofre, {recurso.credencial_trocada_em ? "trocada" : "gravada"} em <Data valor={ultima} />.{" "}
+          {recurso.rotacao_dias ? `Troca a cada ${recurso.rotacao_dias} dias` : "Sem troca por prazo"}{recurso.rotacionar_apos_uso ? " e depois de cada uso." : "."}
+        </Text>
+        {recurso.ultima_troca === "falhou" && <Text size="xs" c="red.4">◆ A última troca falhou: {recurso.erro_da_ultima_troca}</Text>}
+        {recurso.ultima_troca === "pendente" && <Text size="xs" c="yellow.4">● Troca na fila</Text>}
+      </Group>
+      <Group gap={4}>
+        {gerir && <Button size="compact-xs" variant="subtle" onClick={trocarAgora}>Trocar agora</Button>}
+        {gerir && <Button size="compact-xs" variant="subtle" color="gray" onClick={() => setRegra(true)}>Regra de troca</Button>}
+        <Button size="compact-xs" variant="subtle" color="gray" onClick={() => setHistorico(true)}>Histórico</Button>
+        {gerir && <Button size="compact-xs" variant="subtle" color="gray" onClick={aoGravar}>Gravar outra senha</Button>}
+      </Group>
+      {aviso && <Text size="xs" c="dimmed">{aviso}</Text>}
+      <Modal opened={regra} onClose={() => setRegra(false)} title={`Troca da senha de ${recurso.nome}`}>
+        <Stack>
+          <NumberInput label="Trocar a cada (dias)" description="Vazio para não trocar por prazo" min={1} max={365} value={dias} onChange={setDias} />
+          <Switch label="Trocar depois de cada uso" description="Quando a janela de acesso fecha e ninguém mais tem o acesso" checked={aposUso} onChange={(e) => setAposUso(e.currentTarget.checked)} />
+          <Group justify="flex-end">
+            <Button variant="subtle" color="gray" onClick={() => setRegra(false)}>Cancelar</Button>
+            <Button variant="filled" onClick={salvarRegra}>Salvar</Button>
+          </Group>
+        </Stack>
+      </Modal>
+      <Drawer opened={historico} onClose={() => setHistorico(false)} title={`Trocas da senha de ${recurso.nome}`}>
+        {!trocas.dados ? <Carregando erro={trocas.erro} /> : (
+          <Tabela linhas={trocas.dados} chave={(t) => t.id} vazio="Nenhuma troca ainda." colunas={[
+            { titulo: "Quando", celula: (t) => <Data valor={t.feita_em ?? t.pedida_em} /> },
+            { titulo: "Por quê", celula: (t) => <Text size="sm">{MOTIVOS_DA_TROCA[t.motivo]}</Text> },
+            { titulo: "Quem pediu", celula: (t) => <Text size="sm">{t.pedida_por}</Text> },
+            { titulo: "Estado", celula: (t) => <Estado tipo={t.estado === "feita" ? "vigente" : t.estado === "falhou" ? "negado" : "pendente"}>
+              {t.estado === "feita" ? "Trocada" : t.estado === "falhou" ? `Falhou: ${t.erro ?? ""}` : `Na fila${t.tentativas ? ` (${t.tentativas} tentativas)` : ""}`}</Estado> },
+          ]} />
+        )}
+      </Drawer>
+    </Stack>
   );
 }
 
@@ -146,14 +226,7 @@ export function Catalogo() {
         <Stack>
           {dados.map((r) => (
             <Painel key={r.id} titulo={r.nome} acao={<Group gap="xs"><Badge variant="light" color="gray" tt="none">{TIPOS_DE_RECURSO[r.tipo]}</Badge>{r.alvo_host && <Badge variant="outline" color="pink" tt="none">bastion</Badge>}{gerir && <Button size="xs" onClick={() => setNoRecurso(r)}>Novo direito</Button>}</Group>}>
-              {r.alvo_autenticacao === "senha" && (
-                <Group gap="xs" mb="xs">
-                  <Text size="xs" c={r.credencial_gravada_em ? "dimmed" : "orange.4"}>
-                    {r.credencial_gravada_em ? <>Senha no cofre, gravada em <Data valor={r.credencial_gravada_em} /></> : "◆ A senha ainda não foi gravada no cofre: ninguém entra até ela existir."}
-                  </Text>
-                  {gerir && <Button size="xs" variant="subtle" onClick={() => setNoCofre(r)}>{r.credencial_gravada_em ? "Trocar senha" : "Gravar senha"}</Button>}
-                </Group>
-              )}
+              {r.alvo_autenticacao === "senha" && <SenhaDoServidor recurso={r} gerir={gerir} aoGravar={() => setNoCofre(r)} aoMudar={recarregar} />}
               {r.alvo_host && (
                 <Text size="xs" c="dimmed" mb="sm">
                   Com o acesso liberado, entre com <Code className="mono">{`ssh -p 2232 "${eu.email}:den-${r.id}"@${window.location.hostname}`}</Code>

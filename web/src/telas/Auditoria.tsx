@@ -18,6 +18,8 @@ const ACOES: Record<string, string> = {
   "papel.direito_retirado": "Tirou direito do papel", "identidade.movida": "Mudou de área", "segregacao.criada": "Criou regra de segregação",
   "segregacao.apagada": "Apagou regra de segregação", "campanha.aberta": "Abriu revisão de acesso", "campanha.encerrada": "Encerrou revisão de acesso",
   "revisao.manter": "Manteve acesso na revisão", "revisao.revogar": "Tirou acesso na revisão",
+  "credencial.trocada": "Trocou a senha do servidor", "credencial.troca_falhou": "Troca de senha falhou", "rotacao.pedida": "Pediu troca de senha",
+  "rotacao.regra": "Mudou a regra de troca de senha", "gravacao.arquivada": "Arquivou gravação de sessão",
   "credencial.gravada": "Gravou senha de servidor no cofre", "credencial.apagada": "Apagou senha de servidor do cofre",
 };
 

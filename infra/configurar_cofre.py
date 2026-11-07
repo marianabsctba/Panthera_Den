@@ -4,7 +4,7 @@
 
 - Na primeira vez, inicia o cofre e guarda a chave de recuperação num arquivo só do root.
 - Armazenamento "den/" (KV v2) para as credenciais dos servidores, uma pasta por organização.
-- Duas políticas: o Den só grava e apaga, o bastion só lê. Nenhuma das duas lista.
+- Três políticas: o Den só grava e apaga, o bastion só lê, o rotacionador lê e grava. Nenhuma lista.
 - Login de cada um por AppRole, e o bastion ligado ao cofre com o login dele.
 """
 
@@ -19,8 +19,11 @@ import urllib.request
 POLITICAS = {
     "den-escrita": 'path "den/data/*" { capabilities = ["create", "update"] }\npath "den/metadata/*" { capabilities = ["delete"] }\n',
     "den-leitura": 'path "den/data/*" { capabilities = ["read"] }\n',
+    # O rotacionador lê a senha atual e grava a nova: é o único que faz as duas coisas.
+    "den-rotacao": 'path "den/data/*" { capabilities = ["read", "create", "update"] }\n',
 }
-PAPEIS = {"den-api": "den-escrita", "den-bastion": "den-leitura"}
+PAPEIS = {"den-api": "den-escrita", "den-bastion": "den-leitura", "den-rotacao": "den-rotacao"}
+SUFIXOS = {"den-api": "API", "den-bastion": "BASTION", "den-rotacao": "ROTACAO"}
 
 
 def ler_env(caminho):
@@ -106,7 +109,7 @@ def main():
     for papel, politica in PAPEIS.items():
         pedir(endereco, "POST", f"auth/approle/role/{papel}", {"token_policies": [politica], "token_ttl": "1h", "token_max_ttl": "4h",
                                                               "secret_id_ttl": "0", "token_no_default_policy": True}, raiz)
-        sufixo = "API" if papel == "den-api" else "BASTION"
+        sufixo = SUFIXOS[papel]
         id_do_papel = pedir(endereco, "GET", f"auth/approle/role/{papel}/role-id", token=raiz)["data"]["role_id"]
         definir(arquivo_env, f"DEN_COFRE_{sufixo}_PAPEL", id_do_papel)
         if not valores.get(f"DEN_COFRE_{sufixo}_SEGREDO"):

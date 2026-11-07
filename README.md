@@ -25,6 +25,8 @@ O Den guarda quem existe em cada organização, o que cada um pode pedir, quem a
 **Acesso privilegiado (PAM)**
 - Servidor cadastrado no Den fica atrás do bastion, que entra nele com chave própria: a senha do servidor não circula.
 - Servidor que só aceita senha: ela vai para o cofre uma vez, e o bastion a busca lá na hora de entrar. Ninguém a vê de volta, nem o Den.
+- Rotação automática dessa senha: depois de cada uso (quando a janela de acesso fecha), a cada tantos dias e quando alguém pede. O Den troca no servidor, confere entrando com a nova e só então grava no cofre; se cair no meio, ninguém fica trancado do lado de fora.
+- Gravações arquivadas no Den para sempre, com o resumo na trilha de auditoria: o bastion apaga as dele, o Den não.
 - O acesso aprovado vira um papel com validade no bastion, que corta sozinho no vencimento.
 - SSH só abre depois de a pessoa aprovar no navegador, já logada com autenticador. A aprovação é na tela **Meus servidores** do Den, com o código de segurança que o terminal mostra; o bastion não tem tela própria para quem usa.
 - Toda sessão é gravada e pode ser assistida na console, só com o que apareceu na tela. Revogar derruba a sessão aberta na hora, e a console mostra quem está dentro de qual servidor.
@@ -97,7 +99,7 @@ Requer o mesmo ambiente da instalação. Os testes rodam contra os serviços ins
 sudo bash infra/subir.sh --email pessoa@exemplo.test
 sudo bash infra/laboratorio.sh
 sudo bash testes/rodar.sh testes/fase0/testar_base.py testes/fase1/testar_acesso_privilegiado.py testes/fase1/testar_sessao_gravada.py \
-  testes/fase2/testar_governanca.py
+  testes/fase1/testar_rotacao.py testes/fase2/testar_governanca.py
 ```
 
 O `infra/laboratorio.sh` sobe um servidor SSH de laboratório em `127.0.0.1:2242`, já conhecido pelo bastion, para experimentar o acesso privilegiado sem mexer em servidor de verdade.
@@ -105,7 +107,7 @@ O `infra/laboratorio.sh` sobe um servidor SSH de laboratório em `127.0.0.1:2242
 | Pasta | O que cobre |
 |---|---|
 | `testes/fase0` | entrada pelo provedor, isolamento, perfis, pedidos, motor de autorização, vencimento, desligamento e auditoria |
-| `testes/fase1` | contas no provedor, autenticador obrigatório, chaves de API, acesso privilegiado pelo bastion, senhas no cofre e uma sessão SSH de verdade, do pedido à gravação |
+| `testes/fase1` | contas no provedor, autenticador obrigatório, chaves de API, acesso privilegiado pelo bastion, senhas no cofre e a rotação delas, e uma sessão SSH de verdade, do pedido à gravação arquivada |
 | `testes/fase2` | papéis, entrada e mudança de área, segregação de funções e revisões de acesso |
 
 A console fica em `web/`. Para mexer nela com recarga automática:

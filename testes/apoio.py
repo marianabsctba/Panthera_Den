@@ -29,6 +29,7 @@ resultados = []
 
 
 def registrar(nome, ok, detalhe=""):
+    ok = bool(ok)
     resultados.append(ok)
     print(("  ok   " if ok else "  FALHA ") + nome + ("" if ok else f"  ({detalhe})"), flush=True)
 

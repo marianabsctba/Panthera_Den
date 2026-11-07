@@ -128,6 +128,8 @@ Concluída, e coberta por `testes/fase1/testar_acesso_privilegiado.py`:
 - [x] Cofre (OpenBao) para servidor que só aceita senha: gravada uma vez pela console, guardada em `den/<organização>/<servidor>`, lida pelo bastion na hora de entrar.
 - [x] Duas credenciais no cofre, por AppRole: a do Den só grava e apaga, a do bastion só lê, e nenhuma lista. A do bastion ainda é presa ao caminho `den/` do lado do bastion.
 - [x] Cofre destranca sozinho ao reiniciar.
+- [x] Gravações arquivadas no Den (`den_trabalhador.arquivador`): compactadas, sem UPDATE nem DELETE no banco, com o SHA-256 na trilha encadeada e conferido a cada vez que alguém assiste. O bastion apaga as dele depois de 30 dias; o Den guarda a sua para sempre.
+- [x] Rotação das senhas de servidor (`den_trabalhador.rotacionador`, `testes/fase1/testar_rotacao.py`): depois de cada uso, por prazo e na hora. A troca é feita por SSH com o `passwd`, com a senha atual, sem root nem agente, conferindo a chave do servidor contra a que o bastion conhece. A senha nova vai primeiro para o cofre como "em troca", depois para o servidor, é conferida entrando com ela e só então vira a senha do cofre: se cair no meio, a próxima volta descobre qual vale. O rotacionador tem login próprio no cofre, o único que lê e grava.
 - [x] Sessão SSH de ponta a ponta (`testes/fase1/testar_sessao_gravada.py`): login no bastion pelo provedor, SSH aprovado no navegador, comando no servidor, revogação derrubando a sessão e a gravação assistida pela console.
 - [x] Gravação na console em asciicast, só com a saída do terminal: o que a pessoa digita, como uma senha de sudo, fica de fora. Assistir fica na auditoria.
 
@@ -141,7 +143,7 @@ Decisões:
 Limites:
 
 - A mensagem que o bastion escreve no terminal do SSH sai em inglês: ela vem do Warpgate, que o Den não altera.
-- O cofre guarda a senha, mas ainda não a troca sozinho no servidor. A rotação depende de um agente no servidor ou de um motor de segredos dinâmicos (bancos), e fica para depois.
+- A rotação cobre servidores Linux por SSH. Bancos (motor de segredos de banco do OpenBao), AD/LDAP e Windows ficam para os próximos blocos.
 - O destrave automático usa chave estática num arquivo do servidor: quem tem o disco inteiro tem a chave. Em produção, troque o bloco `seal` de `infra/cofre/den.hcl` por KMS, PKCS#11 ou o transit de outro cofre.
 - O token raiz do cofre fica no `.env` do root, para o instalador reaplicar a configuração. Em produção, revogue-o depois de instalar e gere outro pela chave de recuperação quando precisar.
 

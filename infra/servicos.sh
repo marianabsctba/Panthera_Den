@@ -38,7 +38,7 @@ separar() {
 }
 separar "$DESTINO/segredos/api.env" DEN_API_SENHA DEN_BANCO_ENDERECO DEN_CONEXOES DEN_ENDERECO_PUBLICO DEN_EMISSOR DEN_PROVEDOR_INTERNO \
   DEN_CLIENTE_ID DEN_CLIENTE_SEGREDO DEN_CHAVE_DE_ENTRADA DEN_FGA_ENDERECO DEN_FGA_LOJA DEN_FGA_MODELO DEN_FGA_CHAVE   DEN_PROVEDOR_ADMIN DEN_PROVEDOR_SEGREDO DEN_BASTION_ENDERECO DEN_BASTION_CHAVE DEN_COFRE_ENDERECO DEN_COFRE_API_PAPEL DEN_COFRE_API_SEGREDO
-separar "$DESTINO/segredos/trabalhador.env" DEN_TRABALHADOR_SENHA DEN_BANCO_ENDERECO DEN_FGA_ENDERECO DEN_FGA_LOJA DEN_FGA_MODELO DEN_FGA_CHAVE   DEN_PROVEDOR_ADMIN DEN_PROVEDOR_SEGREDO DEN_BASTION_ENDERECO DEN_BASTION_CHAVE
+separar "$DESTINO/segredos/trabalhador.env" DEN_TRABALHADOR_SENHA DEN_BANCO_ENDERECO DEN_FGA_ENDERECO DEN_FGA_LOJA DEN_FGA_MODELO DEN_FGA_CHAVE   DEN_PROVEDOR_ADMIN DEN_PROVEDOR_SEGREDO DEN_BASTION_ENDERECO DEN_BASTION_CHAVE DEN_COFRE_ENDERECO DEN_COFRE_ROTACAO_PAPEL DEN_COFRE_ROTACAO_SEGREDO
 
 unidade() {
   local nome="$1" segredos="$2" pasta="$3" comando="$4"
@@ -83,9 +83,10 @@ unidade api api api "$PY -m uvicorn den_api.app:app --host 127.0.0.1 --port 8700
 unidade propagador trabalhador trabalhador "$PY -u -m den_trabalhador.propagador"
 unidade expirador trabalhador trabalhador "$PY -u -m den_trabalhador.expirador"
 unidade arquivador trabalhador trabalhador "$PY -u -m den_trabalhador.arquivador"
+unidade rotacionador trabalhador trabalhador "$PY -u -m den_trabalhador.rotacionador"
 
 systemctl daemon-reload
-for servico in api propagador expirador arquivador; do
+for servico in api propagador expirador arquivador rotacionador; do
   systemctl enable --now "den-$servico" >/dev/null
   systemctl restart "den-$servico"
 done

@@ -173,6 +173,14 @@ class NovoRecurso(BaseModel):
     alvo_usuario: str | None = Field(default=None, max_length=64, pattern=r"^[A-Za-z0-9._-]+$")
     # "chave": o bastion entra com a chave própria. "senha": a senha vai para o cofre e o bastion a busca lá.
     alvo_autenticacao: Literal["chave", "senha"] = "chave"
+    # Senha no cofre é trocada sozinha: a cada tantos dias (nenhum para não trocar por prazo) e depois de cada uso.
+    rotacao_dias: int | None = Field(default=30, ge=1, le=365)
+    rotacionar_apos_uso: bool = True
+
+
+class Rotacao(BaseModel):
+    dias: int | None = Field(default=None, ge=1, le=365)
+    apos_uso: bool = True
 
 
 class Credencial(BaseModel):
@@ -189,8 +197,13 @@ class NovoDireito(BaseModel):
 @rotas.get("/api/recursos")
 def listar_recursos(request: Request, sessao=Depends(exige(permissoes.VER_CATALOGO))):
     with da_organizacao(request, sessao) as con:
-        recursos = con.execute("""SELECT id, tipo, nome, criado_em, alvo_host, alvo_porta, alvo_usuario, alvo_autenticacao, credencial_gravada_em
-                                    FROM recursos ORDER BY nome""").fetchall()
+        recursos = con.execute("""SELECT r.id, r.tipo, r.nome, r.criado_em, r.alvo_host, r.alvo_porta, r.alvo_usuario, r.alvo_autenticacao,
+                                         r.credencial_gravada_em, r.credencial_trocada_em, r.rotacao_dias, r.rotacionar_apos_uso,
+                                         u.estado AS ultima_troca, u.erro AS erro_da_ultima_troca, u.pedida_em AS ultima_troca_em
+                                    FROM recursos r
+                                    LEFT JOIN LATERAL (SELECT estado, erro, pedida_em FROM rotacoes x WHERE x.recurso_id = r.id
+                                                        ORDER BY x.pedida_em DESC LIMIT 1) u ON true
+                                   ORDER BY r.nome""").fetchall()
         direitos = con.execute(
             """SELECT d.id, d.recurso_id, d.nome, d.privilegiado, d.exige_aprovacao,
                       (extract(epoch FROM d.duracao_maxima) / 3600)::int AS horas_maximas,
@@ -215,9 +228,11 @@ def criar_recurso(dados: NovoRecurso, request: Request, sessao=Depends(exige(per
         try:
             with con.transaction():
                 linha = con.execute(
-                    """INSERT INTO recursos (organizacao_id, tipo, nome, alvo_host, alvo_porta, alvo_usuario, alvo_autenticacao)
-                       VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id""",
-                    (sessao["organizacao_id"], dados.tipo, dados.nome.strip(), *alvo, dados.alvo_autenticacao)).fetchone()
+                    """INSERT INTO recursos (organizacao_id, tipo, nome, alvo_host, alvo_porta, alvo_usuario, alvo_autenticacao,
+                                             rotacao_dias, rotacionar_apos_uso)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id""",
+                    (sessao["organizacao_id"], dados.tipo, dados.nome.strip(), *alvo, dados.alvo_autenticacao,
+                     dados.rotacao_dias, dados.rotacionar_apos_uso)).fetchone()
         except psycopg.errors.UniqueViolation:
             raise HTTPException(status_code=409, detail="Já existe um recurso com este nome.") from None
         auditar(con, request, sessao, "recurso.criado", "recurso", linha["id"],
@@ -282,3 +297,47 @@ def apagar_credencial(recurso_id: UUID, request: Request, sessao=Depends(exige(p
             raise HTTPException(status_code=503, detail="O cofre não respondeu. A senha continua lá.") from None
         con.execute("UPDATE recursos SET credencial_gravada_em = NULL WHERE id = %s", (recurso_id,))
         auditar(con, request, sessao, "credencial.apagada", "recurso", recurso_id)
+
+
+# ------------------------------------------------------------------ rotação
+
+def _servidor_com_senha(con, recurso_id):
+    recurso = con.execute("SELECT alvo_autenticacao, credencial_gravada_em FROM recursos WHERE id = %s FOR UPDATE", (recurso_id,)).fetchone()
+    if not recurso:
+        raise HTTPException(status_code=404)
+    if recurso["alvo_autenticacao"] != "senha":
+        raise HTTPException(status_code=422, detail="Este servidor entra por chave: não tem senha para trocar.")
+    return recurso
+
+
+@rotas.put("/api/recursos/{recurso_id}/rotacao")
+def regra_de_rotacao(recurso_id: UUID, dados: Rotacao, request: Request, sessao=Depends(exige(permissoes.GERIR_CATALOGO))):
+    with da_organizacao(request, sessao) as con:
+        _servidor_com_senha(con, recurso_id)
+        con.execute("UPDATE recursos SET rotacao_dias = %s, rotacionar_apos_uso = %s WHERE id = %s", (dados.dias, dados.apos_uso, recurso_id))
+        auditar(con, request, sessao, "rotacao.regra", "recurso", recurso_id, {"dias": dados.dias, "apos_uso": dados.apos_uso})
+    return {"dias": dados.dias, "apos_uso": dados.apos_uso}
+
+
+@rotas.post("/api/recursos/{recurso_id}/trocar-senha", status_code=202)
+def trocar_senha(recurso_id: UUID, request: Request, sessao=Depends(exige(permissoes.GERIR_CATALOGO))):
+    """Põe a troca na fila do rotacionador, que a faz em segundos. A senha nova ninguém vê: ela vai direto para o cofre."""
+    with da_organizacao(request, sessao) as con:
+        recurso = _servidor_com_senha(con, recurso_id)
+        if not recurso["credencial_gravada_em"]:
+            raise HTTPException(status_code=422, detail="Grave a senha atual no cofre antes: o Den troca a partir dela.")
+        try:
+            with con.transaction():
+                linha = con.execute("""INSERT INTO rotacoes (organizacao_id, recurso_id, motivo, pedida_por) VALUES (%s, %s, 'manual', %s)
+                                       RETURNING id""", (sessao["organizacao_id"], recurso_id, sessao["nome"])).fetchone()
+        except psycopg.errors.UniqueViolation:
+            raise HTTPException(status_code=409, detail="Já tem uma troca na fila para este servidor.") from None
+        auditar(con, request, sessao, "rotacao.pedida", "recurso", recurso_id)
+    return {"id": linha["id"]}
+
+
+@rotas.get("/api/recursos/{recurso_id}/rotacoes")
+def historico_de_rotacao(recurso_id: UUID, request: Request, sessao=Depends(exige(permissoes.VER_CATALOGO))):
+    with da_organizacao(request, sessao) as con:
+        return con.execute("""SELECT id, motivo, estado, pedida_por, pedida_em, feita_em, tentativas, erro FROM rotacoes
+                               WHERE recurso_id = %s ORDER BY pedida_em DESC LIMIT 30""", (recurso_id,)).fetchall()
