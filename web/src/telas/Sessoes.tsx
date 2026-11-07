@@ -7,7 +7,7 @@ import { useEffect, useState } from "react";
 import { enviar, useDados, usePode } from "../api";
 import { AcoesDaLinha, Cabecalho, Carregando, Data, Estado, Painel, Tabela } from "../componentes";
 
-interface Sessao { id: string; pessoa: string | null; protocolo: string; origem: string | null; inicio: string; fim: string | null; alvo: string; ativa: boolean }
+interface Sessao { id: string; pessoa: string | null; protocolo: string; origem: string | null; inicio: string; fim: string | null; alvo: string; ativa: boolean; arquivada: boolean }
 
 /** A gravação toca aqui mesmo, só com o que apareceu na tela. Abrir fica registrado na auditoria. */
 function Gravacao({ sessao, aoFechar }: { sessao: Sessao | null; aoFechar: () => void }) {
@@ -49,7 +49,7 @@ export function Sessoes() {
   };
   return (
     <>
-      <Cabecalho titulo="Sessões" ajuda="Quem está, ou esteve, dentro dos servidores pelo bastion. Toda sessão é gravada.">
+      <Cabecalho titulo="Sessões" ajuda="Quem está, ou esteve, dentro dos servidores pelo bastion. Toda sessão é gravada, e a gravação fica arquivada no Den para sempre, com prova de que não foi alterada.">
         <SegmentedControl size="xs" value={ativas} onChange={setAtivas} data={[{ value: "0", label: "Todas" }, { value: "1", label: "Só conectadas agora" }]} />
         <Button onClick={recarregar}>Atualizar</Button>
       </Cabecalho>
@@ -62,7 +62,12 @@ export function Sessoes() {
             { titulo: "De onde", celula: (s) => <Text size="xs" className="mono">{s.origem ?? "-"}</Text> },
             { titulo: "Início", celula: (s) => <Data valor={s.inicio} /> },
             { titulo: "Fim", celula: (s) => <Data valor={s.fim} /> },
-            { titulo: "Estado", celula: (s) => <Estado tipo={s.ativa ? "vigente" : "vencida"}>{s.ativa ? "Conectada" : "Encerrada"}</Estado> },
+            { titulo: "Estado", celula: (s) => (
+              <Group gap={6} wrap="nowrap">
+                <Estado tipo={s.ativa ? "vigente" : "vencida"}>{s.ativa ? "Conectada" : "Encerrada"}</Estado>
+                {s.arquivada && <Estado tipo="ativa">Gravação arquivada</Estado>}
+              </Group>
+            ) },
             { titulo: "", celula: (s) => (
               <AcoesDaLinha rotulo="Ações da sessão" itens={[
                 { texto: "Assistir gravação", aoClicar: () => setAssistindo(s) },

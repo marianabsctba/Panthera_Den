@@ -8,11 +8,13 @@ pelo provedor de identidade, abre o SSH, aprova a sessão no navegador, digita u
 que a sessão ficou gravada, que a gravação mostra o que apareceu na tela e que revogar derruba quem está dentro.
 """
 
+import gzip
 import secrets
 import sys
 from pathlib import Path
 
 import httpx
+import psycopg
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from apoio import (BASTION, RODADA, SENHAS, abrir_ssh, api, banco, entrar_no_bastion, esperar, fim, ler_ate, organizacao,  # noqa: E402
@@ -77,6 +79,31 @@ registrar("quem audita assiste à gravação pela console", r is not None and r.
           r.status_code if r is not None else None)
 registrar("a gravação mostra o que apareceu na tela", r is not None and MARCA in r.text)
 registrar("assistir fica na auditoria", "gravacao.assistida" in {l["acao"] for l in api(dona, "GET", "/api/auditoria").json()["itens"]})
+
+print("== arquivo permanente")
+arquivada = esperar(lambda: banco.execute("SELECT 1 FROM gravacoes WHERE sessao_id = %s", (ativa["id"],)).fetchone() is not None, 60) if ativa else False
+registrar("a gravação é arquivada no Den depois que a sessão termina", arquivada)
+linha = banco.execute("SELECT resumo, tamanho FROM gravacoes WHERE sessao_id = %s", (ativa["id"],)).fetchone() if ativa else None
+registrar("o resumo da gravação entra na trilha de auditoria", linha is not None and any(
+    l["acao"] == "gravacao.arquivada" and l["dados"].get("sha256") == linha["resumo"] for l in api(dona, "GET", "/api/auditoria").json()["itens"]))
+r = api(auditor, "GET", f"/api/sessoes/{ativa['id']}/gravacao")
+registrar("a console toca a gravação do arquivo", r.status_code == 200 and MARCA in r.text, r.status_code)
+listada = next((s for s in api(dona, "GET", "/api/sessoes").json() if s["id"] == ativa["id"]), {})
+registrar("a sessão aparece como arquivada", listada.get("arquivada") is True, listada)
+for comando, nome in [("DELETE FROM gravacoes WHERE sessao_id = %s", "apagar"), ("UPDATE gravacoes SET pessoa = 'outra' WHERE sessao_id = %s", "alterar")]:
+    try:
+        banco.execute(comando, (ativa["id"],))
+        registrar(f"o banco recusa {nome} a gravação", False, "passou")
+    except psycopg.errors.RaiseException:
+        registrar(f"o banco recusa {nome} a gravação", True)
+# Quem tem o banco inteiro desliga a trava e troca o conteúdo: o resumo denuncia.
+with banco.transaction():
+    banco.execute("ALTER TABLE gravacoes DISABLE TRIGGER so_acrescenta")
+    banco.execute("UPDATE gravacoes SET conteudo = %s WHERE sessao_id = %s", (gzip.compress(b'{"version": 2, "width": 80, "height": 24}'), ativa["id"]))
+    banco.execute("ALTER TABLE gravacoes ENABLE TRIGGER so_acrescenta")
+r = api(auditor, "GET", f"/api/sessoes/{ativa['id']}/gravacao")
+registrar("gravação alterada por fora é denunciada, não tocada", r.status_code == 409, r.status_code)
+
 outra = organizacao(f"ssh-outra-{RODADA}")
 estranho = pessoa(outra, "Zed", "auditor")
 registrar("quem é de outra organização não acha a gravação", api(estranho, "GET", f"/api/sessoes/{ativa['id']}/gravacao").status_code == 404 if ativa else False)

@@ -82,9 +82,10 @@ PROCESSOS="${DEN_PROCESSOS_DA_API:-$(nproc)}"
 unidade api api api "$PY -m uvicorn den_api.app:app --host 127.0.0.1 --port 8700 --workers $PROCESSOS --proxy-headers --forwarded-allow-ips 127.0.0.1 --no-server-header"
 unidade propagador trabalhador trabalhador "$PY -u -m den_trabalhador.propagador"
 unidade expirador trabalhador trabalhador "$PY -u -m den_trabalhador.expirador"
+unidade arquivador trabalhador trabalhador "$PY -u -m den_trabalhador.arquivador"
 
 systemctl daemon-reload
-for servico in api propagador expirador; do
+for servico in api propagador expirador arquivador; do
   systemctl enable --now "den-$servico" >/dev/null
   systemctl restart "den-$servico"
 done

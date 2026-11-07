@@ -55,6 +55,7 @@ def secao_http(m):
     s = re.sub(r"^  trust_x_forwarded_headers: .*$", "  trust_x_forwarded_headers: true", s, count=1, flags=re.M)
     return s
 texto = re.sub(r"^http:\n(?:  .*\n)+", secao_http, texto, count=1, flags=re.M)
+texto = re.sub(r"^  retention: .*$", "  retention: 30days", texto, count=1, flags=re.M)
 open(caminho + ".novo", "w", encoding="utf-8").write(texto)
 PY
 

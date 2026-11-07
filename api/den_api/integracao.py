@@ -1,5 +1,6 @@
 """O Den para fora: chaves de API, a pergunta "pode?" dos sistemas da organização e as sessões do bastion."""
 
+import gzip
 import hashlib
 import re
 import secrets
@@ -118,27 +119,46 @@ def _sessoes_da_organizacao(request, sessao, so_ativas=False):
     return resultado
 
 
+def _sessoes_arquivadas(request, sessao):
+    with da_organizacao(request, sessao) as con:
+        return con.execute("""SELECT g.sessao_id::text AS id, g.pessoa, g.protocolo, g.origem, g.inicio, g.fim, r.nome AS alvo, g.resumo, g.tamanho
+                                FROM gravacoes g JOIN recursos r ON r.id = g.recurso_id ORDER BY g.inicio DESC LIMIT 1000""").fetchall()
+
+
 @rotas.get("/api/sessoes")
 def listar_sessoes(request: Request, ativas: bool = False, sessao=Depends(exige(permissoes.VER_SESSOES))):
+    """As sessões arquivadas vêm do Den, que guarda para sempre; as abertas e as recém-terminadas, do bastion.
+    Com o bastion fora do ar, o histórico continua aqui."""
+    arquivadas = [] if ativas else [{**g, "ativa": False, "arquivada": True} for g in _sessoes_arquivadas(request, sessao)]
+    vistas = {g["id"] for g in arquivadas}
     try:
-        return _sessoes_da_organizacao(request, sessao, ativas)
-    except HTTPException:
-        raise
+        recentes = [{**s, "arquivada": False} for s in _sessoes_da_organizacao(request, sessao, ativas) if s["id"] not in vistas]
     except Exception:
-        raise HTTPException(status_code=503, detail="O bastion não respondeu.") from None
+        if ativas:
+            raise HTTPException(status_code=503, detail="O bastion não respondeu.") from None
+        recentes = []
+    return sorted(recentes + arquivadas, key=lambda s: str(s["inicio"]), reverse=True)
 
 
 @rotas.get("/api/sessoes/{sessao_id}/gravacao")
 def gravacao_da_sessao(sessao_id: UUID, request: Request, sessao=Depends(exige(permissoes.VER_SESSOES))):
-    """A gravação de terminal da sessão, para o player da console. Quem assistiu fica na auditoria."""
-    if str(sessao_id) not in {s["id"] for s in _sessoes_da_organizacao(request, sessao)}:
-        raise HTTPException(status_code=404)
-    terminais = [g for g in request.app.state.bastion.gravacoes(sessao_id) if g["kind"] == "Terminal"]
-    if not terminais:
-        raise HTTPException(status_code=404, detail="Esta sessão não tem gravação de terminal.")
-    conteudo = request.app.state.bastion.gravacao_em_asciicast(terminais[0]["id"])
+    """A gravação de terminal da sessão, para o player da console. Do arquivo do Den quando já foi arquivada,
+    conferida contra o resumo gravado; do bastion enquanto ainda não foi. Quem assistiu fica na auditoria."""
     with da_organizacao(request, sessao) as con:
-        auditar(con, request, sessao, "gravacao.assistida", "sessao_do_bastion", sessao_id)
+        arquivo = con.execute("SELECT conteudo, resumo FROM gravacoes WHERE sessao_id = %s", (sessao_id,)).fetchone()
+    if arquivo:
+        conteudo = gzip.decompress(arquivo["conteudo"])
+        if hashlib.sha256(conteudo).hexdigest() != arquivo["resumo"]:
+            raise HTTPException(status_code=409, detail="A gravação arquivada não confere com o resumo gravado: ela foi alterada.")
+    else:
+        if str(sessao_id) not in {s["id"] for s in _sessoes_da_organizacao(request, sessao)}:
+            raise HTTPException(status_code=404)
+        terminais = [g for g in request.app.state.bastion.gravacoes(sessao_id) if g["kind"] == "Terminal"]
+        if not terminais:
+            raise HTTPException(status_code=404, detail="Esta sessão não tem gravação de terminal.")
+        conteudo = request.app.state.bastion.gravacao_em_asciicast(terminais[0]["id"]).encode()
+    with da_organizacao(request, sessao) as con:
+        auditar(con, request, sessao, "gravacao.assistida", "sessao_do_bastion", sessao_id, {"do_arquivo": bool(arquivo)})
     return Response(conteudo, media_type="application/x-asciicast")
 
 
