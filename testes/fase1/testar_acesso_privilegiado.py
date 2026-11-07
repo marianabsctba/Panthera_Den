@@ -4,7 +4,8 @@
 
 Confere que a conta nasce no provedor com senha nova e autenticador obrigatórios, que suspender bloqueia a conta
 e derruba as sessões, que a pergunta "pode?" só vale com chave da própria organização, e que o acesso privilegiado
-a um servidor vira um papel com validade no bastion, sai na revogação e sai no vencimento.
+a um servidor vira um papel com validade no bastion, sai na revogação e sai no vencimento. Para servidor que só
+aceita senha, a senha vai ao cofre, o bastion a busca lá, e ela não aparece em nenhum outro lugar.
 """
 
 import html
@@ -17,8 +18,8 @@ from pathlib import Path
 import httpx
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from apoio import (ADMIN, ADMIN_DO_PROVEDOR, PUBLICO, RODADA, api, banco, conta_do_provedor, esperar, fim, organizacao, pessoa,  # noqa: E402
-                   portao, registrar)
+from apoio import (ADMIN, ADMIN_DO_PROVEDOR, PUBLICO, RODADA, VALORES, api, banco, conta_do_provedor, esperar, fim, organizacao,  # noqa: E402
+                   pessoa, portao, registrar)
 
 
 def papeis_no_bastion(email):
@@ -141,9 +142,51 @@ esperar(lambda: f"den-{root}" in papeis_no_bastion(eu_admin["email"]), 20)
 banco.execute("UPDATE concessoes SET inicio = now() - interval '2 hours', expira_em = now() - interval '1 second' WHERE pedido_id = %s", (pedido,))
 registrar("no vencimento, o expirador tira o papel do bastion", esperar(lambda: f"den-{root}" not in papeis_no_bastion(eu_admin["email"]), 30))
 
+
+print("== cofre")
+COFRE = VALORES["DEN_COFRE_ENDERECO"] + "/v1"
+RAIZ = {"X-Vault-Token": VALORES["DEN_COFRE_RAIZ"]}
+senha_do_servidor = f"Senha-do-servidor-{RODADA}-x9"
+legado = api(admin_a, "POST", "/api/recursos", json={"tipo": "servidor", "nome": f"legado-{RODADA}", "alvo_host": "127.0.0.1", "alvo_porta": 22,
+                                                      "alvo_usuario": "operador", "alvo_autenticacao": "senha"}).json()["id"]
+r = api(admin_a, "PUT", f"/api/recursos/{servidor}/credencial", json={"senha": "x"})
+registrar("servidor que entra por chave não aceita senha", r.status_code == 422, r.status_code)
+r = api(dupla_b, "PUT", f"/api/recursos/{legado}/credencial", json={"senha": "x"})
+registrar("membro não grava senha no cofre", r.status_code == 403, r.status_code)
+r = api(admin_b, "PUT", f"/api/recursos/{legado}/credencial", json={"senha": "x"})
+registrar("outra organização não acha o servidor", r.status_code == 404, r.status_code)
+r = api(admin_a, "PUT", f"/api/recursos/{legado}/credencial", json={"senha": senha_do_servidor})
+registrar("a senha vai para o cofre", r.status_code == 204, r.text)
+lido = httpx.get(f"{COFRE}/den/data/{org_a}/{legado}", headers=RAIZ).json()
+registrar("e está lá, na pasta da organização", lido["data"]["data"]["senha"] == senha_do_servidor)
+recurso_lido = next(x for x in api(admin_a, "GET", "/api/recursos").json() if x["id"] == legado)
+registrar("a console sabe que existe, mas não recebe a senha", recurso_lido["credencial_gravada_em"] and senha_do_servidor not in str(recurso_lido))
+registrar("a senha não fica no banco do Den", banco.execute(
+    "SELECT (SELECT count(*) FROM auditoria WHERE dados::text LIKE %s) + (SELECT count(*) FROM saida WHERE dados::text LIKE %s) AS n",
+    (f"%{senha_do_servidor}%", f"%{senha_do_servidor}%")).fetchone()["n"] == 0)
+login_do_den = httpx.post(f"{COFRE}/auth/approle/login", json={"role_id": VALORES["DEN_COFRE_API_PAPEL"], "secret_id": VALORES["DEN_COFRE_API_SEGREDO"]}).json()
+r = httpx.get(f"{COFRE}/den/data/{org_a}/{legado}", headers={"X-Vault-Token": login_do_den["auth"]["client_token"]})
+registrar("o login do Den grava, mas não lê de volta", r.status_code == 403, r.status_code)
+
+admin_legado = api(admin_a, "POST", f"/api/recursos/{legado}/direitos", json={"nome": "operador", "privilegiado": True, "exige_aprovacao": True,
+                                                                               "horas_maximas": 1}).json()["id"]
+pedido = api(admin_a, "POST", "/api/pedidos", json={"direito_id": admin_legado, "motivo": "manutenção do legado", "horas": 1}).json()["id"]
+api(aprovador_a, "POST", f"/api/pedidos/{pedido}/decidir", json={"aprovar": True, "motivo": "ok"})
+registrar("aprovado, a pessoa ganha o papel no servidor legado", esperar(lambda: f"den-{admin_legado}" in papeis_no_bastion(eu_admin["email"]), 20))
+alvo_legado = portao._achar("/targets", f"den-{legado}")
+referencia = alvo_legado["options"]["auth"].get("password", "") if alvo_legado else ""
+registrar("o bastion entra por senha, com só a referência ao cofre", alvo_legado and alvo_legado["options"]["auth"]["kind"] == "Password"
+          and referencia == f"secret://den-cofre/den/{org_a}/{legado}#senha", referencia)
+r = portao._pedir("POST", "/secret-backends/resolve-test", aceitos=(204, 400, 403, 404, 500), json={"reference": referencia})
+registrar("o bastion consegue ler a senha no cofre", r.status_code == 204, (r.status_code, r.text[:200]))
+r = portao._pedir("POST", "/secret-backends/resolve-test", aceitos=(204, 400, 403, 404, 500), json={"reference": "secret://den-cofre/sys/policies#x"})
+registrar("e não consegue ler nada fora da pasta do Den", r.status_code != 204, r.status_code)
+r = api(admin_a, "DELETE", f"/api/recursos/{legado}/credencial")
+registrar("apagar tira a senha do cofre, com o histórico", r.status_code == 204 and httpx.get(f"{COFRE}/den/data/{org_a}/{legado}", headers=RAIZ).status_code == 404)
+
 print("== auditoria")
 acoes = {l["acao"] for l in api(admin_a, "GET", "/api/auditoria").json()["itens"]}
-registrar("chaves e acessos ao servidor ficam registrados", {"chave.criada", "chave.revogada", "acesso.concedido", "acesso.revogado", "acesso.vencido"} <= acoes, acoes)
+registrar("chaves e acessos ao servidor ficam registrados", {"chave.criada", "chave.revogada", "acesso.concedido", "acesso.revogado", "acesso.vencido", "credencial.gravada", "credencial.apagada"} <= acoes, acoes)
 registrar("a cadeia continua inteira", api(admin_a, "GET", "/api/auditoria/conferir").json()["inteira"])
 pendentes = lambda: banco.execute("SELECT count(*) AS n FROM saida WHERE organizacao_id IN (%s, %s) AND concluida_em IS NULL", (org_a, org_b)).fetchone()["n"]  # noqa: E731
 registrar("nada ficou para entregar", esperar(lambda: pendentes() == 0, 20), banco.execute(

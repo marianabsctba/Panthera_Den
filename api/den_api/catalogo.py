@@ -162,6 +162,12 @@ class NovoRecurso(BaseModel):
     alvo_host: str | None = Field(default=None, max_length=253, pattern=r"^[A-Za-z0-9.:_-]+$")
     alvo_porta: int | None = Field(default=None, ge=1, le=65535)
     alvo_usuario: str | None = Field(default=None, max_length=64, pattern=r"^[A-Za-z0-9._-]+$")
+    # "chave": o bastion entra com a chave própria. "senha": a senha vai para o cofre e o bastion a busca lá.
+    alvo_autenticacao: Literal["chave", "senha"] = "chave"
+
+
+class Credencial(BaseModel):
+    senha: str = Field(min_length=1, max_length=4096)
 
 
 class NovoDireito(BaseModel):
@@ -174,7 +180,8 @@ class NovoDireito(BaseModel):
 @rotas.get("/api/recursos")
 def listar_recursos(request: Request, sessao=Depends(exige(permissoes.VER_CATALOGO))):
     with da_organizacao(request, sessao) as con:
-        recursos = con.execute("SELECT id, tipo, nome, criado_em, alvo_host, alvo_porta, alvo_usuario FROM recursos ORDER BY nome").fetchall()
+        recursos = con.execute("""SELECT id, tipo, nome, criado_em, alvo_host, alvo_porta, alvo_usuario, alvo_autenticacao, credencial_gravada_em
+                                    FROM recursos ORDER BY nome""").fetchall()
         direitos = con.execute(
             """SELECT d.id, d.recurso_id, d.nome, d.privilegiado, d.exige_aprovacao,
                       (extract(epoch FROM d.duracao_maxima) / 3600)::int AS horas_maximas,
@@ -193,17 +200,20 @@ def criar_recurso(dados: NovoRecurso, request: Request, sessao=Depends(exige(per
         raise HTTPException(status_code=422, detail="Para usar o bastion, informe endereço, porta e usuário do servidor.")
     if any(alvo) and dados.tipo != "servidor":
         raise HTTPException(status_code=422, detail="Só servidor fica atrás do bastion.")
+    if dados.alvo_autenticacao == "senha" and not all(alvo):
+        raise HTTPException(status_code=422, detail="Senha no cofre só vale para servidor atrás do bastion.")
     with da_organizacao(request, sessao) as con:
         try:
             with con.transaction():
                 linha = con.execute(
-                    """INSERT INTO recursos (organizacao_id, tipo, nome, alvo_host, alvo_porta, alvo_usuario)
-                       VALUES (%s, %s, %s, %s, %s, %s) RETURNING id""",
-                    (sessao["organizacao_id"], dados.tipo, dados.nome.strip(), *alvo)).fetchone()
+                    """INSERT INTO recursos (organizacao_id, tipo, nome, alvo_host, alvo_porta, alvo_usuario, alvo_autenticacao)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id""",
+                    (sessao["organizacao_id"], dados.tipo, dados.nome.strip(), *alvo, dados.alvo_autenticacao)).fetchone()
         except psycopg.errors.UniqueViolation:
             raise HTTPException(status_code=409, detail="Já existe um recurso com este nome.") from None
         auditar(con, request, sessao, "recurso.criado", "recurso", linha["id"],
-                {"tipo": dados.tipo, "nome": dados.nome, "bastion": f"{dados.alvo_usuario}@{dados.alvo_host}:{dados.alvo_porta}" if all(alvo) else None})
+                {"tipo": dados.tipo, "nome": dados.nome, "bastion": f"{dados.alvo_usuario}@{dados.alvo_host}:{dados.alvo_porta}" if all(alvo) else None,
+                 "autenticacao": dados.alvo_autenticacao if all(alvo) else None})
     return linha
 
 
@@ -227,3 +237,39 @@ def criar_direito(recurso_id: UUID, dados: NovoDireito, request: Request, sessao
                 {"recurso_id": str(recurso_id), "nome": dados.nome, "privilegiado": dados.privilegiado,
                  "exige_aprovacao": dados.exige_aprovacao, "horas_maximas": dados.horas_maximas})
     return linha
+
+
+@rotas.put("/api/recursos/{recurso_id}/credencial", status_code=204)
+def gravar_credencial(recurso_id: UUID, dados: Credencial, request: Request, sessao=Depends(exige(permissoes.GERIR_CATALOGO))):
+    """A senha passa pelo Den só a caminho do cofre: não fica no banco, no registro nem na auditoria, e não volta para a tela."""
+    if not request.app.state.cofre:
+        raise HTTPException(status_code=503, detail="O cofre não está configurado nesta instalação.")
+    with da_organizacao(request, sessao) as con:
+        recurso = con.execute("SELECT alvo_autenticacao FROM recursos WHERE id = %s FOR UPDATE", (recurso_id,)).fetchone()
+        if not recurso:
+            raise HTTPException(status_code=404)
+        if recurso["alvo_autenticacao"] != "senha":
+            raise HTTPException(status_code=422, detail="Este servidor entra por chave: não precisa de senha.")
+        try:
+            request.app.state.cofre.guardar(sessao["organizacao_id"], recurso_id, dados.senha)
+        except Exception:
+            log.exception("falha ao gravar no cofre")
+            raise HTTPException(status_code=503, detail="O cofre não respondeu. A senha não foi gravada.") from None
+        con.execute("UPDATE recursos SET credencial_gravada_em = now() WHERE id = %s", (recurso_id,))
+        auditar(con, request, sessao, "credencial.gravada", "recurso", recurso_id)
+
+
+@rotas.delete("/api/recursos/{recurso_id}/credencial", status_code=204)
+def apagar_credencial(recurso_id: UUID, request: Request, sessao=Depends(exige(permissoes.GERIR_CATALOGO))):
+    if not request.app.state.cofre:
+        raise HTTPException(status_code=503, detail="O cofre não está configurado nesta instalação.")
+    with da_organizacao(request, sessao) as con:
+        if not con.execute("SELECT 1 FROM recursos WHERE id = %s FOR UPDATE", (recurso_id,)).fetchone():
+            raise HTTPException(status_code=404)
+        try:
+            request.app.state.cofre.apagar(sessao["organizacao_id"], recurso_id)
+        except Exception:
+            log.exception("falha ao apagar do cofre")
+            raise HTTPException(status_code=503, detail="O cofre não respondeu. A senha continua lá.") from None
+        con.execute("UPDATE recursos SET credencial_gravada_em = NULL WHERE id = %s", (recurso_id,))
+        auditar(con, request, sessao, "credencial.apagada", "recurso", recurso_id)

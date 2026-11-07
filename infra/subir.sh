@@ -132,6 +132,14 @@ RESUMO_DO_TEMA="$(find "$BASE/keycloak/temas" -type f -print0 | sort -z | xargs 
 
 bash "$BASE/bastion.sh" "$DESTINO" antes
 
+# Cofre: configuração e chave de abertura. A chave nasce uma vez e nunca é trocada por este script.
+mkdir -p "$DESTINO/cofre/chave"
+cp "$BASE/cofre/den.hcl" "$DESTINO/cofre/den.hcl"
+[ -f "$DESTINO/cofre/chave/abertura" ] || head -c 32 /dev/urandom >"$DESTINO/cofre/chave/abertura"
+chown -R 100:1000 "$DESTINO/cofre"
+chmod 700 "$DESTINO/cofre/chave"
+chmod 400 "$DESTINO/cofre/chave/abertura"
+
 cd "$DESTINO"
 compose() { docker compose --env-file .env -p panthera-den "$@"; }
 # Contêiner novo que não alcança o banco é sinal de regras de rede apagadas por outro Docker na mesma máquina
@@ -174,6 +182,7 @@ bash "$BASE/migrar.sh" "$DESTINO/.env"
 
 bash "$BASE/bastion.sh" "$DESTINO" depois
 python3.12 "$BASE/configurar_provedor.py" "$DESTINO/.env"
+python3.12 "$BASE/configurar_cofre.py" "$DESTINO"
 
 # Loja e modelo do motor de autorização. O modelo é imutável lá: só grava outro se o arquivo mudou.
 FGA="$(valor DEN_FGA_ENDERECO)"; CHAVE_FGA="$(valor DEN_FGA_CHAVE)"

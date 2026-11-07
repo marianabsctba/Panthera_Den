@@ -24,6 +24,7 @@ O Den guarda quem existe em cada organização, o que cada um pode pedir, quem a
 
 **Acesso privilegiado (PAM)**
 - Servidor cadastrado no Den fica atrás do bastion, que entra nele com chave própria: a senha do servidor não circula.
+- Servidor que só aceita senha: ela vai para o cofre uma vez, e o bastion a busca lá na hora de entrar. Ninguém a vê de volta, nem o Den.
 - O acesso aprovado vira um papel com validade no bastion, que corta sozinho no vencimento.
 - SSH só abre depois de a pessoa aprovar no navegador, já logada com autenticador.
 - Toda sessão é gravada. Revogar derruba a sessão aberta na hora, e a console mostra quem está dentro de qual servidor.
@@ -53,7 +54,7 @@ navegador -> borda -> console e API do Den -> banco da célula (RLS por organiza
         provedor de identidade          sistemas perguntam "pode?"
 ```
 
-O Keycloak faz o login, o OpenFGA responde as perguntas de autorização e o Warpgate é o bastion, sem alteração no código deles. Tudo o que é do Den fica em volta: banco PostgreSQL com isolamento por organização, API em Python, console em React e os trabalhadores que entregam e vencem os acessos. Uma instalação é uma célula; para crescer, sobe outra célula igual. Os princípios, os componentes e as decisões estão em [docs/arquitetura.md](docs/arquitetura.md).
+O Keycloak faz o login, o OpenFGA responde as perguntas de autorização, o Warpgate é o bastion e o OpenBao é o cofre, sem alteração no código deles. Tudo o que é do Den fica em volta: banco PostgreSQL com isolamento por organização, API em Python, console em React e os trabalhadores que entregam e vencem os acessos. Uma instalação é uma célula; para crescer, sobe outra célula igual. Os princípios, os componentes e as decisões estão em [docs/arquitetura.md](docs/arquitetura.md).
 
 ## Instalar
 
@@ -73,6 +74,7 @@ Rodar o mesmo comando de novo atualiza.
 1. Abra `/opt/panthera-den/primeiro-acesso.txt`: tem o e-mail e uma senha temporária.
 2. Entre na console. O provedor pede uma senha nova e o autenticador.
 3. Apague o arquivo do primeiro acesso.
+4. Leve `/opt/panthera-den/cofre-recuperacao.json` para fora do servidor e apague daqui: é a recuperação do cofre.
 
 ## Documentação
 
@@ -93,7 +95,7 @@ sudo bash testes/rodar.sh testes/fase0/testar_base.py testes/fase1/testar_acesso
 | Pasta | O que cobre |
 |---|---|
 | `testes/fase0` | entrada pelo provedor, isolamento, perfis, pedidos, motor de autorização, vencimento, desligamento e auditoria |
-| `testes/fase1` | contas no provedor, autenticador obrigatório, chaves de API e acesso privilegiado pelo bastion |
+| `testes/fase1` | contas no provedor, autenticador obrigatório, chaves de API, acesso privilegiado pelo bastion e senhas no cofre |
 
 A console fica em `web/`. Para mexer nela com recarga automática:
 

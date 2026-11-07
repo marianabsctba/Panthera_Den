@@ -7,6 +7,8 @@ corta o acesso quando ela chega. Tudo é procurado pelo nome, então repetir a e
 
 import httpx
 
+from den_trabalhador import cofre
+
 PROVEDOR = "den"
 
 
@@ -49,11 +51,16 @@ class Bastion:
         self._pedir("POST", f"/users/{pessoa['id']}/credentials/sso", json={"email": email, "provider": PROVEDOR})
         return pessoa["id"]
 
-    def garantir_alvo(self, recurso_id, nome, host, porta, usuario):
+    def garantir_alvo(self, recurso):
+        # Por chave, o bastion usa a chave própria. Por senha, ele a busca no cofre na hora de entrar: aqui vai só a referência.
+        if recurso.get("autenticacao") == "senha":
+            autenticacao = {"kind": "Password", "password": cofre.referencia(recurso["organizacao_id"], recurso["id"])}
+        else:
+            autenticacao = {"kind": "PublicKey"}
         dados = {
-            "name": f"den-{recurso_id}", "description": nome,
-            "options": {"kind": "Ssh", "host": host, "port": porta, "username": usuario, "allow_insecure_algos": False,
-                        "auth": {"kind": "PublicKey"}},
+            "name": f"den-{recurso['id']}", "description": recurso["nome"],
+            "options": {"kind": "Ssh", "host": recurso["host"], "port": recurso["porta"], "username": recurso["usuario"],
+                        "allow_insecure_algos": False, "auth": autenticacao},
             # Pedido e aprovação acontecem no Den, nunca direto no bastion.
             "ticket_requests_disabled": True, "ticket_require_approval": False, "require_approval": False,
         }
@@ -74,7 +81,7 @@ class Bastion:
 
     def conceder(self, email, recurso, direito, expira_em):
         pessoa = self.garantir_pessoa(email)
-        alvo = self.garantir_alvo(recurso["id"], recurso["nome"], recurso["host"], recurso["porta"], recurso["usuario"])
+        alvo = self.garantir_alvo(recurso)
         papel = self.garantir_papel(direito["id"], direito["nome"], alvo)
         r = self._pedir("POST", f"/users/{pessoa}/roles/{papel}", aceitos=(201, 409), json={"expires_at": expira_em})
         if r.status_code == 409:

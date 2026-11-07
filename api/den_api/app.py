@@ -25,7 +25,7 @@ from psycopg_pool import ConnectionPool
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "trabalhador"))
 from den_api import acessos, administracao, catalogo, entrada, integracao  # noqa: E402
 from den_api.nucleo import COOKIE, HORAS_DE_SESSAO, ler_env, origem, resumo_do_token  # noqa: E402
-from den_trabalhador import autorizacao, bastion, provedor  # noqa: E402
+from den_trabalhador import autorizacao, bastion, cofre, provedor  # noqa: E402
 
 log = logging.getLogger("den_api")
 ESTATICO = Path(__file__).parent / "estatico"
@@ -52,6 +52,7 @@ async def ciclo_de_vida(app):
     app.state.motor = autorizacao.Motor.do_env(valores)
     app.state.provedor_admin = provedor.Provedor.do_env(valores) if valores.get("DEN_PROVEDOR_SEGREDO") else None
     app.state.bastion = bastion.Bastion.do_env(valores) if valores.get("DEN_BASTION_CHAVE") else None
+    app.state.cofre = cofre.Cofre.do_env(valores) if valores.get("DEN_COFRE_API_SEGREDO") else None
     yield
     app.state.banco.close()
 

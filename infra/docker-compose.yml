@@ -107,6 +107,25 @@ services:
     restart: unless-stopped
     networks: [den]
 
+  # Cofre: as senhas dos servidores que não aceitam chave. O Den só escreve, o bastion só lê, e ninguém vê de volta.
+  cofre:
+    image: openbao/openbao:${OPENBAO_VERSAO}
+    container_name: den-cofre
+    command: ["server", "-config=/openbao/config/den.hcl"]
+    ports:
+      - "127.0.0.1:8210:8200"
+    volumes:
+      - ./cofre/den.hcl:/openbao/config/den.hcl:ro
+      - ./cofre/chave:/openbao/chave:ro
+      - den-cofre:/openbao/file
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8200/v1/sys/health >/dev/null 2>&1"]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+    restart: unless-stopped
+    networks: [den]
+
   # Bastion de acesso privilegiado: SSH, bancos e Kubernetes passam por ele, com sessão gravada.
   # Na rede da máquina, porque recebe as conexões das pessoas e alcança os servidores da organização.
   bastion:
@@ -134,6 +153,7 @@ services:
 
 volumes:
   den-banco:
+  den-cofre:
   den-borda-dados:
   den-borda-config:
 

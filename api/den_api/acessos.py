@@ -37,7 +37,8 @@ class Revogacao(BaseModel):
 def _avisar_bastion(con, organizacao_id, tipo, identidade_id, direito_id, concessao_id, expira_em=None):
     """Acesso a servidor atrás do bastion vai também para ele. Só pessoa entra pelo bastion: ela aprova a sessão no navegador."""
     alvo = con.execute(
-        """SELECT i.email, r.id AS recurso_id, r.nome AS recurso, r.alvo_host, r.alvo_porta, r.alvo_usuario, d.nome AS direito
+        """SELECT i.email, r.id AS recurso_id, r.nome AS recurso, r.alvo_host, r.alvo_porta, r.alvo_usuario, r.alvo_autenticacao,
+                  r.organizacao_id, d.nome AS direito
              FROM identidades i, direitos d JOIN recursos r ON r.id = d.recurso_id
             WHERE i.id = %s AND d.id = %s AND i.tipo = 'pessoa' AND i.email IS NOT NULL AND r.alvo_host IS NOT NULL""",
         (identidade_id, direito_id)).fetchone()
@@ -46,7 +47,7 @@ def _avisar_bastion(con, organizacao_id, tipo, identidade_id, direito_id, conces
     avisar_saida(con, organizacao_id, tipo, f"bastion:{identidade_id}:{direito_id}", {
         "concessao_id": str(concessao_id), "email": alvo["email"], "expira_em": expira_em,
         "recurso": {"id": str(alvo["recurso_id"]), "nome": alvo["recurso"], "host": alvo["alvo_host"], "porta": alvo["alvo_porta"],
-                    "usuario": alvo["alvo_usuario"]},
+                    "usuario": alvo["alvo_usuario"], "autenticacao": alvo["alvo_autenticacao"], "organizacao_id": str(alvo["organizacao_id"])},
         "direito": {"id": str(direito_id), "nome": alvo["direito"]},
     })
 

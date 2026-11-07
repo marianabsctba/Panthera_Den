@@ -36,6 +36,7 @@ navegador -> borda (Caddy) -> console e API do Den -> PostgreSQL da célula
 | **Provedor de identidade** | Keycloak | Login, senha, autenticador, passkey, OIDC e SAML, proteção contra força bruta |
 | **Motor de autorização** | OpenFGA (modelo Zanzibar) | "Pode ou não pode", com a validade de cada acesso |
 | **Bastion** | Warpgate | SSH, bancos e Kubernetes com sessão gravada; papel com validade por acesso privilegiado |
+| **Cofre** | OpenBao | Senhas dos servidores que não aceitam chave; o Den só grava e o bastion só lê |
 | **API e console** | FastAPI e React | Catálogo, pedidos, decisões, concessões, auditoria e organizações |
 | **Banco** | PostgreSQL | Dados do Den com RLS, e bancos separados para o provedor e o motor |
 | **Propagador** | Python | Entrega a saída ao motor, ao bastion e ao provedor, em ordem por chave |
@@ -46,6 +47,7 @@ navegador -> borda (Caddy) -> console e API do Den -> PostgreSQL da célula
 | Keycloak | Apache-2.0 |
 | OpenFGA | Apache-2.0 |
 | Warpgate | Apache-2.0 |
+| OpenBao | MPL-2.0 |
 | PostgreSQL | PostgreSQL License |
 | Caddy | Apache-2.0 |
 
@@ -123,6 +125,9 @@ Concluída, e coberta por `testes/fase1/testar_acesso_privilegiado.py`:
 - [x] Acesso privilegiado aprovado vira papel com validade no bastion; revogação e vencimento tiram o papel e derrubam a sessão aberta.
 - [x] SSH pelo bastion exige aprovação no navegador, com o login do provedor e o autenticador.
 - [x] Sessões dos servidores na console, filtradas pela organização, com opção de derrubar.
+- [x] Cofre (OpenBao) para servidor que só aceita senha: gravada uma vez pela console, guardada em `den/<organização>/<servidor>`, lida pelo bastion na hora de entrar.
+- [x] Duas credenciais no cofre, por AppRole: a do Den só grava e apaga, a do bastion só lê, e nenhuma lista. A do bastion ainda é presa ao caminho `den/` do lado do bastion.
+- [x] Cofre destranca sozinho ao reiniciar.
 
 Decisões:
 
@@ -133,7 +138,9 @@ Decisões:
 Limites:
 
 - A sessão SSH de ponta a ponta (entrar num servidor pelo bastion, aprovar no navegador, ver a gravação) ainda não tem teste automático: o teste confere papel, validade, política de credencial e o login do bastion pelo provedor.
-- O OpenBao, como cofre das senhas de alvos que não aceitam chave, fica para a próxima etapa: o Warpgate já sabe buscar credenciais nele.
+- O cofre guarda a senha, mas ainda não a troca sozinho no servidor. A rotação depende de um agente no servidor ou de um motor de segredos dinâmicos (bancos), e fica para depois.
+- O destrave automático usa chave estática num arquivo do servidor: quem tem o disco inteiro tem a chave. Em produção, troque o bloco `seal` de `infra/cofre/den.hcl` por KMS, PKCS#11 ou o transit de outro cofre.
+- O token raiz do cofre fica no `.env` do root, para o instalador reaplicar a configuração. Em produção, revogue-o depois de instalar e gere outro pela chave de recuperação quando precisar.
 
 ### Fase 2: governança (IGA)
 

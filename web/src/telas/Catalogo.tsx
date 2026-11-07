@@ -1,12 +1,12 @@
-import { Alert, Badge, Button, Code, Group, Modal, NumberInput, Select, Stack, Switch, Table, Text, TextInput } from "@mantine/core";
+import { Alert, Badge, Button, Code, Group, Modal, NumberInput, PasswordInput, SegmentedControl, Select, Stack, Switch, Table, Text, TextInput } from "@mantine/core";
 import { useState } from "react";
 
-import { detalhe, enviar, useDados, useEu, usePode } from "../api";
-import { Cabecalho, Carregando, Painel, Privilegiado, Vazio } from "../componentes";
+import { detalhe, enviar, pedir, useDados, useEu, usePode } from "../api";
+import { Cabecalho, Carregando, Data, Painel, Privilegiado, Vazio } from "../componentes";
 import { TIPOS_DE_RECURSO } from "../formato";
 
 export interface Direito { id: string; recurso_id: string; nome: string; privilegiado: boolean; exige_aprovacao: boolean; horas_maximas: number | null; vigentes: number }
-export interface Recurso { id: string; tipo: string; nome: string; criado_em: string; alvo_host: string | null; alvo_porta: number | null; alvo_usuario: string | null; direitos: Direito[] }
+export interface Recurso { id: string; tipo: string; nome: string; criado_em: string; alvo_host: string | null; alvo_porta: number | null; alvo_usuario: string | null; alvo_autenticacao: string; credencial_gravada_em: string | null; direitos: Direito[] }
 
 function NovoRecurso({ aberto, aoFechar, aoCriar }: { aberto: boolean; aoFechar: () => void; aoCriar: () => void }) {
   const [tipo, setTipo] = useState("aplicacao");
@@ -15,10 +15,12 @@ function NovoRecurso({ aberto, aoFechar, aoCriar }: { aberto: boolean; aoFechar:
   const [host, setHost] = useState("");
   const [porta, setPorta] = useState<number | string>(22);
   const [usuario, setUsuario] = useState("");
+  const [autenticacao, setAutenticacao] = useState("chave");
   const [erro, setErro] = useState<string | null>(null);
   const criar = async () => {
     setErro(null);
-    const alvo = tipo === "servidor" && bastion ? { alvo_host: host.trim(), alvo_porta: Number(porta), alvo_usuario: usuario.trim() } : {};
+    const alvo = tipo === "servidor" && bastion
+      ? { alvo_host: host.trim(), alvo_porta: Number(porta), alvo_usuario: usuario.trim(), alvo_autenticacao: autenticacao } : {};
     const r = await enviar("/api/recursos", { tipo, nome, ...alvo });
     if (!r.ok) {
       setErro(await detalhe(r));
@@ -41,6 +43,16 @@ function NovoRecurso({ aberto, aoFechar, aoCriar }: { aberto: boolean; aoFechar:
                 <NumberInput label="Porta" min={1} max={65535} value={porta} onChange={setPorta} />
                 <TextInput label="Usuário" placeholder="admin" value={usuario} onChange={(e) => setUsuario(e.currentTarget.value)} required />
               </Group>
+            )}
+            {bastion && (
+              <Stack gap={4}>
+                <Text size="sm" fw={500}>Como o bastion entra</Text>
+                <SegmentedControl value={autenticacao} onChange={setAutenticacao}
+                  data={[{ value: "chave", label: "Chave do bastion" }, { value: "senha", label: "Senha no cofre" }]} />
+                <Text size="xs" c="dimmed">{autenticacao === "chave"
+                  ? "O servidor aceita a chave pública do bastion. Nenhuma senha circula."
+                  : "A senha fica no cofre e o bastion a busca na hora de entrar. Ninguém a vê de volta."}</Text>
+              </Stack>
             )}
           </>
         )}
@@ -87,11 +99,42 @@ function NovoDireito({ recurso, aoFechar, aoCriar }: { recurso: Recurso | null; 
   );
 }
 
+/** A senha vai do formulário direto para o cofre: o campo se apaga ao gravar e a tela nunca a recebe de volta. */
+function SenhaNoCofre({ recurso, aoFechar, aoGravar }: { recurso: Recurso | null; aoFechar: () => void; aoGravar: () => void }) {
+  const [senha, setSenha] = useState("");
+  const [erro, setErro] = useState<string | null>(null);
+  const fechar = () => { setSenha(""); setErro(null); aoFechar(); };
+  const gravar = async () => {
+    setErro(null);
+    const r = await pedir(`/api/recursos/${recurso!.id}/credencial`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ senha }) });
+    setSenha("");
+    if (!r.ok) {
+      setErro(await detalhe(r));
+      return;
+    }
+    aoGravar();
+  };
+  return (
+    <Modal opened={!!recurso} onClose={fechar} title={`Senha de ${recurso?.alvo_usuario ?? ""} em ${recurso?.nome ?? ""}`}>
+      <Stack>
+        <Text size="sm">A senha vai para o cofre. Quem tiver o acesso aprovado entra pelo bastion sem conhecê-la.</Text>
+        <PasswordInput label="Senha do servidor" value={senha} onChange={(e) => setSenha(e.currentTarget.value)} autoComplete="new-password" required />
+        {erro && <Alert color="red" variant="light" p="xs"><Text size="sm">{erro}</Text></Alert>}
+        <Group justify="flex-end">
+          <Button variant="subtle" color="gray" onClick={fechar}>Cancelar</Button>
+          <Button variant="filled" disabled={!senha} onClick={gravar}>Gravar no cofre</Button>
+        </Group>
+      </Stack>
+    </Modal>
+  );
+}
+
 export function Catalogo() {
   const eu = useEu();
   const pode = usePode();
   const [criando, setCriando] = useState(false);
   const [noRecurso, setNoRecurso] = useState<Recurso | null>(null);
+  const [noCofre, setNoCofre] = useState<Recurso | null>(null);
   const { dados, erro, recarregar } = useDados<Recurso[]>("/api/recursos");
   const gerir = pode("gerir_catalogo");
   return (
@@ -103,6 +146,14 @@ export function Catalogo() {
         <Stack>
           {dados.map((r) => (
             <Painel key={r.id} titulo={r.nome} acao={<Group gap="xs"><Badge variant="light" color="gray" tt="none">{TIPOS_DE_RECURSO[r.tipo]}</Badge>{r.alvo_host && <Badge variant="outline" color="pink" tt="none">bastion</Badge>}{gerir && <Button size="xs" onClick={() => setNoRecurso(r)}>Novo direito</Button>}</Group>}>
+              {r.alvo_autenticacao === "senha" && (
+                <Group gap="xs" mb="xs">
+                  <Text size="xs" c={r.credencial_gravada_em ? "dimmed" : "orange.4"}>
+                    {r.credencial_gravada_em ? <>Senha no cofre, gravada em <Data valor={r.credencial_gravada_em} /></> : "◆ A senha ainda não foi gravada no cofre: ninguém entra até ela existir."}
+                  </Text>
+                  {gerir && <Button size="xs" variant="subtle" onClick={() => setNoCofre(r)}>{r.credencial_gravada_em ? "Trocar senha" : "Gravar senha"}</Button>}
+                </Group>
+              )}
               {r.alvo_host && (
                 <Text size="xs" c="dimmed" mb="sm">
                   Com o acesso liberado, entre com <Code className="mono">{`ssh -p 2232 "${eu.email}:den-${r.id}"@${window.location.hostname}`}</Code>
@@ -129,6 +180,7 @@ export function Catalogo() {
       )}
       <NovoRecurso aberto={criando} aoFechar={() => setCriando(false)} aoCriar={() => { setCriando(false); recarregar(); }} />
       <NovoDireito recurso={noRecurso} aoFechar={() => setNoRecurso(null)} aoCriar={() => { setNoRecurso(null); recarregar(); }} />
+      <SenhaNoCofre recurso={noCofre} aoFechar={() => setNoCofre(null)} aoGravar={() => { setNoCofre(null); recarregar(); }} />
     </>
   );
 }
