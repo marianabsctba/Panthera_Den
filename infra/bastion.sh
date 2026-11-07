@@ -44,6 +44,17 @@ bloco = (
 )
 # Troca o bloco inteiro de provedores, do começo dele até a próxima chave do topo.
 texto = re.sub(r"^sso_providers:.*?(?=^[a-z_]+:)", bloco, texto, count=1, flags=re.S | re.M)
+
+# A parte web do bastion só atende a borda do Den, nesta máquina, e se apresenta com o endereço público do Den:
+# os links que ele monta (o do SSH, o da volta do login) caem na console, não numa tela dele.
+porta_publica = publico.rsplit(":", 1)[1] if publico.count(":") == 2 else "443"
+def secao_http(m):
+    s = m.group(0)
+    s = re.sub(r"^  listen: .*$", "  listen: '127.0.0.1:8889'", s, count=1, flags=re.M)
+    s = re.sub(r"^  external_port: .*$", f"  external_port: {porta_publica}", s, count=1, flags=re.M)
+    s = re.sub(r"^  trust_x_forwarded_headers: .*$", "  trust_x_forwarded_headers: true", s, count=1, flags=re.M)
+    return s
+texto = re.sub(r"^http:\n(?:  .*\n)+", secao_http, texto, count=1, flags=re.M)
 open(caminho + ".novo", "w", encoding="utf-8").write(texto)
 PY
 

@@ -38,7 +38,7 @@ function Gravacao({ sessao, aoFechar }: { sessao: Sessao | null; aoFechar: () =>
 
 export function Sessoes() {
   const pode = usePode();
-  const [ativas, setAtivas] = useState("1");
+  const [ativas, setAtivas] = useState("0");
   const [encerrando, setEncerrando] = useState<Sessao | null>(null);
   const [assistindo, setAssistindo] = useState<Sessao | null>(null);
   const { dados, erro, recarregar } = useDados<Sessao[]>(`/api/sessoes?ativas=${ativas === "1"}`);
@@ -50,7 +50,7 @@ export function Sessoes() {
   return (
     <>
       <Cabecalho titulo="Sessões" ajuda="Quem está, ou esteve, dentro dos servidores pelo bastion. Toda sessão é gravada.">
-        <SegmentedControl size="xs" value={ativas} onChange={setAtivas} data={[{ value: "1", label: "Agora" }, { value: "0", label: "Todas" }]} />
+        <SegmentedControl size="xs" value={ativas} onChange={setAtivas} data={[{ value: "0", label: "Todas" }, { value: "1", label: "Só conectadas agora" }]} />
         <Button onClick={recarregar}>Atualizar</Button>
       </Cabecalho>
       <Painel>

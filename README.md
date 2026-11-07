@@ -26,7 +26,7 @@ O Den guarda quem existe em cada organização, o que cada um pode pedir, quem a
 - Servidor cadastrado no Den fica atrás do bastion, que entra nele com chave própria: a senha do servidor não circula.
 - Servidor que só aceita senha: ela vai para o cofre uma vez, e o bastion a busca lá na hora de entrar. Ninguém a vê de volta, nem o Den.
 - O acesso aprovado vira um papel com validade no bastion, que corta sozinho no vencimento.
-- SSH só abre depois de a pessoa aprovar no navegador, já logada com autenticador.
+- SSH só abre depois de a pessoa aprovar no navegador, já logada com autenticador. A aprovação é na tela **Meus servidores** do Den, com o código de segurança que o terminal mostra; o bastion não tem tela própria para quem usa.
 - Toda sessão é gravada e pode ser assistida na console, só com o que apareceu na tela. Revogar derruba a sessão aberta na hora, e a console mostra quem está dentro de qual servidor.
 
 **Para os sistemas da organização**

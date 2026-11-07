@@ -119,7 +119,8 @@ def api(nav, metodo, rota, **kwargs):
 
 # ------------------------------------------------------------------ bastion
 
-BASTION = "https://localhost:8889"
+# O bastion responde pela mesma borda da console.
+BASTION = PUBLICO
 
 
 def entrar_no_bastion(email, senha):

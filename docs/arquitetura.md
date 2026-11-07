@@ -134,11 +134,13 @@ Concluída, e coberta por `testes/fase1/testar_acesso_privilegiado.py`:
 Decisões:
 
 - **Usuário técnico no master:** a API de administração do Keycloak recusa token de conta de serviço do próprio reino (testado, inclusive com a ferramenta dele). O Den usa um usuário `den-contas` no reino master com só os papéis de gerenciar pessoas do reino do Den.
+- **O bastion não aparece:** a parte web dele fica atrás da borda do Den, no mesmo endereço da console. A borda só deixa passar a API que o navegador usa (login e aprovação do SSH); qualquer endereço das telas dele, inclusive a de administração, cai na tela **Meus servidores** do Den, levando o pedido de aprovação que vem depois do `#`. O login no bastion é o mesmo do Den, então quem já entrou na console liga o navegador ao bastion sem digitar nada.
 - **Um bastion por célula:** os alvos de cada organização têm nome próprio (`den-<id do recurso>`), e a console só mostra as sessões dos alvos da organização.
 - **Mesmo usuário no bastion para a mesma pessoa:** quem está em duas organizações tem um usuário só lá, com os papéis de cada uma.
 
 Limites:
 
+- A mensagem que o bastion escreve no terminal do SSH sai em inglês: ela vem do Warpgate, que o Den não altera.
 - O cofre guarda a senha, mas ainda não a troca sozinho no servidor. A rotação depende de um agente no servidor ou de um motor de segredos dinâmicos (bancos), e fica para depois.
 - O destrave automático usa chave estática num arquivo do servidor: quem tem o disco inteiro tem a chave. Em produção, troque o bloco `seal` de `infra/cofre/den.hcl` por KMS, PKCS#11 ou o transit de outro cofre.
 - O token raiz do cofre fica no `.env` do root, para o instalador reaplicar a configuração. Em produção, revogue-o depois de instalar e gere outro pela chave de recuperação quando precisar.

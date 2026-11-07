@@ -12,6 +12,8 @@ import secrets
 import sys
 from pathlib import Path
 
+import httpx
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from apoio import (BASTION, RODADA, SENHAS, abrir_ssh, api, banco, entrar_no_bastion, esperar, fim, ler_ate, organizacao,  # noqa: E402
                    pessoa, portao, registrar)
@@ -33,6 +35,14 @@ direito = api(dona, "POST", f"/api/recursos/{servidor}/direitos", json={"nome": 
 pedido = api(dona, "POST", "/api/pedidos", json={"direito_id": direito, "motivo": "teste da sessão gravada", "horas": 1}).json()["id"]
 api(aprovador, "POST", f"/api/pedidos/{pedido}/decidir", json={"aprovar": True, "motivo": "ok"})
 esperar(lambda: banco.execute("SELECT count(*) AS n FROM saida WHERE organizacao_id = %s AND concluida_em IS NULL", (org,)).fetchone()["n"] == 0, 20)
+
+print("== integração com a console")
+fora = httpx.Client(verify=False, timeout=10)
+r = fora.get(f"{BASTION}/@warpgate", follow_redirects=False)
+registrar("a tela do bastion não existe para fora: cai em Meus servidores", r.status_code in (301, 302) and r.headers["location"] == "/servidores", r.status_code)
+r = fora.get(f"{BASTION}/@warpgate/admin/api/users", follow_redirects=False)
+registrar("a administração do bastion não passa pela borda", r.status_code in (301, 302, 404), r.status_code)
+registrar("o bastion atende só a borda, nesta máquina", fora.get(f"{BASTION}/@warpgate/api/info").status_code == 200)
 
 print("== sessão")
 navegador = entrar_no_bastion(eu["email"], SENHAS[eu["email"]])

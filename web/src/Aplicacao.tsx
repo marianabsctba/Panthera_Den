@@ -1,7 +1,8 @@
 import { Alert, AppShell, Avatar, Box, Burger, Center, Group, Loader, Menu, ScrollArea, Text, UnstyledButton } from "@mantine/core";
 import { useDisclosure } from "@mantine/hooks";
 import {
-  IconApi, IconBuildingSkyscraper, IconChartHistogram, IconChevronDown, IconDatabase, IconKey, IconLogout, IconShieldLock, IconTerminal2, IconUsers,
+  IconApi, IconBuildingSkyscraper, IconChartHistogram, IconChevronDown, IconDatabase, IconKey, IconLogout, IconServer2, IconShieldLock, IconTerminal2,
+  IconUsers,
 } from "@tabler/icons-react";
 import { Component, useEffect, useState, type ComponentType, type ReactNode } from "react";
 
@@ -16,6 +17,7 @@ import { Chaves } from "./telas/Chaves";
 import { Identidades } from "./telas/Identidades";
 import { Organizacoes } from "./telas/Organizacoes";
 import { Panorama } from "./telas/Panorama";
+import { Servidores } from "./telas/Servidores";
 import { Sessoes } from "./telas/Sessoes";
 
 interface Item { id: string; rotulo: string; icone: ComponentType<{ size?: number; stroke?: number }>; permissao?: string; soPlataforma?: boolean; tela: ComponentType }
@@ -28,6 +30,7 @@ const GRUPOS: { titulo: string; itens: Item[] }[] = [
     { id: "identidades", rotulo: "Pessoas, máquinas e agentes", icone: IconUsers, permissao: "ver_catalogo", tela: Identidades },
   ] },
   { titulo: "Acesso", itens: [
+    { id: "servidores", rotulo: "Meus servidores", icone: IconServer2, permissao: "ver_catalogo", tela: Servidores },
     { id: "acessos", rotulo: "Pedidos e concessões", icone: IconKey, permissao: "ver_catalogo", tela: Acessos },
     { id: "catalogo", rotulo: "Recursos e direitos", icone: IconShieldLock, permissao: "ver_catalogo", tela: Catalogo },
     { id: "sessoes", rotulo: "Sessões nos servidores", icone: IconTerminal2, permissao: "ver_sessoes", tela: Sessoes },

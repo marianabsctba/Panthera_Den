@@ -52,8 +52,8 @@ grep -q "^DEN_CHAVE_DE_ENTRADA=" "$DESTINO/.env" || echo "DEN_CHAVE_DE_ENTRADA=$
 definir DEN_ENDERECO_PUBLICO "$PUBLICO"
 definir DEN_EMISSOR "$PUBLICO/identidade/realms/den"
 definir DEN_PROVEDOR_INTERNO "http://127.0.0.1:8180/identidade/realms/den"
-# O bastion tem endereço próprio, na porta 8889 do mesmo host da console.
-definir DEN_BASTION_PUBLICO "https://${DOMINIO%%:*}:8889"
+# O bastion fica atrás da mesma borda da console: para quem usa, é tudo o Den.
+definir DEN_BASTION_PUBLICO "$PUBLICO"
 
 # Domínio de verdade tira certificado público; endereço local usa a autoridade própria da borda.
 case "${DOMINIO%%:*}" in
@@ -79,6 +79,17 @@ $DOMINIO {
   # Do provedor de identidade, só o que o navegador precisa. O console de administração e o reino master
   # ficam fora da borda: só se chega a eles pela própria máquina. Em route, a ordem é a escrita.
   route {
+    # Do bastion, só a API que o navegador usa (login e aprovação do SSH). As telas dele, inclusive a de
+    # administração, não existem para fora: qualquer endereço delas cai na tela Meus servidores do Den,
+    # levando junto o que vem depois do # (o pedido de aprovação).
+    @bastion_api path /@warpgate/api/*
+    reverse_proxy @bastion_api https://127.0.0.1:8889 {
+      transport http {
+        tls_insecure_skip_verify
+      }
+    }
+    @bastion_tela path /@warpgate /@warpgate/*
+    redir @bastion_tela /servidores 302
     @administracao path /identidade/admin* /identidade/realms/master*
     respond @administracao 404
     @provedor path /identidade/realms/* /identidade/resources/*

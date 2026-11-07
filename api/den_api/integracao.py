@@ -13,6 +13,7 @@ from den_api.nucleo import auditar, da_organizacao, exige
 
 rotas = APIRouter()
 PREFIXO = "den_"
+PORTA_SSH = 2232
 
 
 def _resumo(chave):
@@ -149,3 +150,16 @@ def encerrar_sessao(sessao_id: UUID, request: Request, sessao=Depends(exige(perm
     with da_organizacao(request, sessao) as con:
         auditar(con, request, sessao, "sessao.encerrada", "sessao_do_bastion", sessao_id)
     return {"encerrada": True}
+
+
+@rotas.get("/api/meus-servidores")
+def meus_servidores(request: Request, sessao=Depends(exige(permissoes.VER_CATALOGO))):
+    """Os servidores que a pessoa pode acessar agora pelo bastion, com o que ela precisa para entrar."""
+    with da_organizacao(request, sessao) as con:
+        servidores = con.execute(
+            """SELECT r.id AS recurso_id, r.nome, r.alvo_usuario, d.nome AS direito, d.privilegiado, c.expira_em
+                 FROM concessoes c JOIN direitos d ON d.id = c.direito_id JOIN recursos r ON r.id = d.recurso_id
+                WHERE c.identidade_id = %s AND c.revogada_em IS NULL AND (c.expira_em IS NULL OR c.expira_em > now())
+                  AND r.alvo_host IS NOT NULL
+                ORDER BY r.nome""", (sessao["identidade_id"],)).fetchall()
+    return {"email": sessao["email"], "porta_ssh": PORTA_SSH, "servidores": servidores}
