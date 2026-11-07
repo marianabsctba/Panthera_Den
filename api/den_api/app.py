@@ -10,6 +10,7 @@ A API não guarda estado na memória: dá para rodar quantas cópias forem preci
 import logging
 import os
 import secrets
+import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import quote
@@ -20,8 +21,11 @@ from fastapi.staticfiles import StaticFiles
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
-from den_api import acessos, administracao, catalogo, entrada
-from den_api.nucleo import COOKIE, HORAS_DE_SESSAO, ler_env, origem, resumo_do_token
+# Os clientes do motor, do bastion e do provedor são os mesmos que os trabalhadores usam.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "trabalhador"))
+from den_api import acessos, administracao, catalogo, entrada, integracao  # noqa: E402
+from den_api.nucleo import COOKIE, HORAS_DE_SESSAO, ler_env, origem, resumo_do_token  # noqa: E402
+from den_trabalhador import autorizacao, bastion, provedor  # noqa: E402
 
 log = logging.getLogger("den_api")
 ESTATICO = Path(__file__).parent / "estatico"
@@ -45,13 +49,16 @@ async def ciclo_de_vida(app):
                                      timeout=5, kwargs={"row_factory": dict_row})
     app.state.provedor = entrada.Provedor(valores)
     app.state.seguro = valores.get("DEN_ENDERECO_PUBLICO", "").startswith("https://")
+    app.state.motor = autorizacao.Motor.do_env(valores)
+    app.state.provedor_admin = provedor.Provedor.do_env(valores) if valores.get("DEN_PROVEDOR_SEGREDO") else None
+    app.state.bastion = bastion.Bastion.do_env(valores) if valores.get("DEN_BASTION_CHAVE") else None
     yield
     app.state.banco.close()
 
 
 app = FastAPI(title="Panthera Den", description="Identidade, governança e acesso privilegiado. Powered by Mariana BS.",
               lifespan=ciclo_de_vida, docs_url=None, redoc_url=None, openapi_url=None)
-for modulo in (catalogo, acessos, administracao):
+for modulo in (catalogo, acessos, administracao, integracao):
     app.include_router(modulo.rotas)
 
 
@@ -59,7 +66,8 @@ for modulo in (catalogo, acessos, administracao):
 async def cabecalhos(request: Request, chamada):
     # Sem cabeçalho Origin é requisição fora do navegador; com ele, precisa ser a própria tela.
     origem_do_pedido = request.headers.get("origin")
-    if request.method not in ("GET", "HEAD") and origem_do_pedido and origem_do_pedido.split("://")[-1] != request.headers.get("host"):
+    if (request.method not in ("GET", "HEAD") and origem_do_pedido and origem_do_pedido.split("://")[-1] != request.headers.get("host")
+            and not request.url.path.startswith("/api/v1/")):
         return Response(status_code=403)
     resposta = await chamada(request)
     resposta.headers.update(SEGURANCA)

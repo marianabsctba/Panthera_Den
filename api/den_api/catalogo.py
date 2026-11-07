@@ -1,5 +1,6 @@
 """Catálogo: identidades (pessoas, máquinas e agentes de IA), recursos e os direitos que se pede em cada um."""
 
+import logging
 from datetime import timedelta
 from typing import Literal
 from uuid import UUID
@@ -9,9 +10,10 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from den_api import acessos, permissoes
-from den_api.nucleo import TAMANHO_DA_PAGINA, auditar, da_organizacao, exige
+from den_api.nucleo import TAMANHO_DA_PAGINA, auditar, avisar_saida, da_organizacao, exige
 
 rotas = APIRouter()
+log = logging.getLogger("den_api")
 
 DIAS_MAXIMOS_DO_AGENTE = 90
 
@@ -84,6 +86,15 @@ def criar_identidade(dados: NovaIdentidade, request: Request, sessao=Depends(exi
         if not dados.dias_de_validade or dados.dias_de_validade > DIAS_MAXIMOS_DO_AGENTE:
             raise HTTPException(status_code=422, detail=f"Agente de IA vale no máximo {DIAS_MAXIMOS_DO_AGENTE} dias. Renove quando vencer.")
     validade = timedelta(days=dados.dias_de_validade) if dados.dias_de_validade else None
+    sujeito, senha = dados.externo_id, None
+    if dados.tipo == "pessoa" and request.app.state.provedor_admin:
+        # A conta no provedor nasce junto, com senha temporária e autenticador obrigatório na primeira entrada.
+        # Se a pessoa já tem conta (de outra organização), usa a mesma, sem senha nova.
+        try:
+            sujeito, senha = request.app.state.provedor_admin.criar_conta(dados.email, dados.nome)
+        except Exception:
+            log.exception("falha ao criar a conta no provedor")
+            raise HTTPException(status_code=503, detail="O provedor de identidade não respondeu. Tente de novo em instantes.") from None
     with da_organizacao(request, sessao) as con:
         if dados.dono_id:
             dono = con.execute("SELECT tipo, estado FROM identidades WHERE id = %s", (dados.dono_id,)).fetchone()
@@ -94,13 +105,15 @@ def criar_identidade(dados: NovaIdentidade, request: Request, sessao=Depends(exi
                 linha = con.execute(
                     """INSERT INTO identidades (organizacao_id, tipo, nome, email, externo_id, dono_id, perfil, finalidade, expira_em)
                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, now() + %s) RETURNING id""",
-                    (sessao["organizacao_id"], dados.tipo, dados.nome.strip(), dados.email, dados.externo_id, dados.dono_id,
+                    (sessao["organizacao_id"], dados.tipo, dados.nome.strip(), dados.email, sujeito, dados.dono_id,
                      dados.perfil, dados.finalidade, validade)).fetchone()
         except psycopg.errors.UniqueViolation:
             raise HTTPException(status_code=409, detail="Já existe uma identidade com este e-mail ou identificador.") from None
         auditar(con, request, sessao, "identidade.criada", "identidade", linha["id"],
-                {"tipo": dados.tipo, "nome": dados.nome, "perfil": dados.perfil, "dono_id": str(dados.dono_id) if dados.dono_id else None})
-    return linha
+                {"tipo": dados.tipo, "nome": dados.nome, "perfil": dados.perfil, "dono_id": str(dados.dono_id) if dados.dono_id else None,
+                 "conta_nova_no_provedor": senha is not None})
+    # A senha temporária aparece uma vez só, para quem criou entregar à pessoa. O Den não guarda.
+    return {**linha, "senha_temporaria": senha}
 
 
 @rotas.post("/api/identidades/{identidade_id}/estado")
@@ -110,7 +123,7 @@ def mudar_estado(identidade_id: UUID, dados: NovoEstado, request: Request, sessa
     if identidade_id == sessao["identidade_id"]:
         raise HTTPException(status_code=422, detail="Peça a outra pessoa administradora para mudar o seu estado.")
     with da_organizacao(request, sessao) as con:
-        alvo = con.execute("SELECT id, tipo, estado FROM identidades WHERE id = %s FOR UPDATE", (identidade_id,)).fetchone()
+        alvo = con.execute("SELECT id, tipo, estado, externo_id FROM identidades WHERE id = %s FOR UPDATE", (identidade_id,)).fetchone()
         if not alvo:
             raise HTTPException(status_code=404)
         if alvo["estado"] == "desligada":
@@ -127,6 +140,13 @@ def mudar_estado(identidade_id: UUID, dados: NovoEstado, request: Request, sessa
             vigentes = con.execute("SELECT id FROM concessoes WHERE identidade_id = ANY(%s) AND revogada_em IS NULL FOR UPDATE",
                                    (afetadas,)).fetchall()
             retiradas = acessos.revogar(con, request, sessao, [c["id"] for c in vigentes], f"identidade {dados.estado}: {dados.motivo}")
+        # A conta no provedor acompanha: bloqueada, ninguém entra nem continua logado. Mas a mesma pessoa pode
+        # estar ativa em outra organização, e aí a conta continua de pé.
+        if alvo["tipo"] == "pessoa" and alvo["externo_id"] and dados.estado != alvo["estado"]:
+            outras = con.execute("SELECT den_contas_ativas_em_outras(%s, %s) AS n", (alvo["externo_id"], identidade_id)).fetchone()["n"]
+            if not outras:
+                avisar_saida(con, sessao["organizacao_id"], "provedor.liberar" if dados.estado == "ativa" else "provedor.bloquear",
+                             f"provedor:{alvo['externo_id']}", {"sujeito": alvo["externo_id"]})
         auditar(con, request, sessao, "identidade.estado", "identidade", identidade_id,
                 {"de": alvo["estado"], "para": dados.estado, "motivo": dados.motivo, "acessos_retirados": retiradas,
                  "agentes_suspensos": len(afetadas) - 1})
@@ -138,6 +158,10 @@ def mudar_estado(identidade_id: UUID, dados: NovoEstado, request: Request, sessa
 class NovoRecurso(BaseModel):
     tipo: Literal["aplicacao", "servidor", "banco", "nuvem", "rede"]
     nome: str = Field(min_length=1, max_length=200)
+    # Servidor atrás do bastion: onde ele está e com que usuário o bastion entra.
+    alvo_host: str | None = Field(default=None, max_length=253, pattern=r"^[A-Za-z0-9.:_-]+$")
+    alvo_porta: int | None = Field(default=None, ge=1, le=65535)
+    alvo_usuario: str | None = Field(default=None, max_length=64, pattern=r"^[A-Za-z0-9._-]+$")
 
 
 class NovoDireito(BaseModel):
@@ -150,7 +174,7 @@ class NovoDireito(BaseModel):
 @rotas.get("/api/recursos")
 def listar_recursos(request: Request, sessao=Depends(exige(permissoes.VER_CATALOGO))):
     with da_organizacao(request, sessao) as con:
-        recursos = con.execute("SELECT id, tipo, nome, criado_em FROM recursos ORDER BY nome").fetchall()
+        recursos = con.execute("SELECT id, tipo, nome, criado_em, alvo_host, alvo_porta, alvo_usuario FROM recursos ORDER BY nome").fetchall()
         direitos = con.execute(
             """SELECT d.id, d.recurso_id, d.nome, d.privilegiado, d.exige_aprovacao,
                       (extract(epoch FROM d.duracao_maxima) / 3600)::int AS horas_maximas,
@@ -164,14 +188,22 @@ def listar_recursos(request: Request, sessao=Depends(exige(permissoes.VER_CATALO
 
 @rotas.post("/api/recursos", status_code=201)
 def criar_recurso(dados: NovoRecurso, request: Request, sessao=Depends(exige(permissoes.GERIR_CATALOGO))):
+    alvo = (dados.alvo_host, dados.alvo_porta, dados.alvo_usuario)
+    if any(alvo) and not all(alvo):
+        raise HTTPException(status_code=422, detail="Para usar o bastion, informe endereço, porta e usuário do servidor.")
+    if any(alvo) and dados.tipo != "servidor":
+        raise HTTPException(status_code=422, detail="Só servidor fica atrás do bastion.")
     with da_organizacao(request, sessao) as con:
         try:
             with con.transaction():
-                linha = con.execute("INSERT INTO recursos (organizacao_id, tipo, nome) VALUES (%s, %s, %s) RETURNING id",
-                                    (sessao["organizacao_id"], dados.tipo, dados.nome.strip())).fetchone()
+                linha = con.execute(
+                    """INSERT INTO recursos (organizacao_id, tipo, nome, alvo_host, alvo_porta, alvo_usuario)
+                       VALUES (%s, %s, %s, %s, %s, %s) RETURNING id""",
+                    (sessao["organizacao_id"], dados.tipo, dados.nome.strip(), *alvo)).fetchone()
         except psycopg.errors.UniqueViolation:
             raise HTTPException(status_code=409, detail="Já existe um recurso com este nome.") from None
-        auditar(con, request, sessao, "recurso.criado", "recurso", linha["id"], {"tipo": dados.tipo, "nome": dados.nome})
+        auditar(con, request, sessao, "recurso.criado", "recurso", linha["id"],
+                {"tipo": dados.tipo, "nome": dados.nome, "bastion": f"{dados.alvo_usuario}@{dados.alvo_host}:{dados.alvo_porta}" if all(alvo) else None})
     return linha
 
 

@@ -1,0 +1,106 @@
+"""Cliente do bastion (Warpgate). Só o que o Den usa: alvos, papéis com validade, pessoas e sessões.
+
+Cada recurso do Den com servidor vira um alvo "den-<id do recurso>", e cada direito privilegiado vira um papel
+"den-<id do direito>" ligado a ele. Conceder é dar o papel à pessoa com a data de vencimento: o próprio bastion
+corta o acesso quando ela chega. Tudo é procurado pelo nome, então repetir a entrega não duplica nada.
+"""
+
+import httpx
+
+PROVEDOR = "den"
+
+
+class Bastion:
+    def __init__(self, endereco, chave, tempo=10.0):
+        # O bastion responde só em 127.0.0.1, com certificado próprio: a confiança vem de ser a mesma máquina.
+        if not endereco.startswith(("https://127.0.0.1:", "https://localhost:")):
+            raise ValueError("o bastion precisa estar nesta máquina")
+        self.http = httpx.Client(base_url=endereco.rstrip("/") + "/@warpgate/admin/api", timeout=tempo, verify=False,
+                                 headers={"X-Warpgate-Token": chave})
+
+    @classmethod
+    def do_env(cls, valores):
+        return cls(valores["DEN_BASTION_ENDERECO"], valores["DEN_BASTION_CHAVE"])
+
+    def _pedir(self, metodo, rota, aceitos=(200, 201), **kwargs):
+        r = self.http.request(metodo, rota, **kwargs)
+        if r.status_code not in aceitos:
+            raise RuntimeError(f"bastion respondeu {r.status_code} em {metodo} {rota}: {r.text[:300]}")
+        return r
+
+    def _achar(self, rota, nome, campo="name"):
+        for item in self._pedir("GET", rota, params={"search": nome}).json():
+            if item[campo] == nome:
+                return item
+        return None
+
+    # ------------------------------------------------------------------ cadastro
+
+    def garantir_pessoa(self, email):
+        """A pessoa entra no bastion pelo mesmo provedor do Den, e o SSH só abre depois de ela aprovar no navegador."""
+        pessoa = self._achar("/users", email, "username")
+        if pessoa:
+            return pessoa["id"]
+        pessoa = self._pedir("POST", "/users", json={"username": email, "description": "Panthera Den"}).json()
+        self._pedir("PUT", f"/users/{pessoa['id']}", json={
+            "username": email, "description": "Panthera Den",
+            "credential_policy": {"http": ["Sso"], "ssh": ["WebUserApproval"], "postgres": ["WebUserApproval"], "mysql": ["WebUserApproval"]},
+        })
+        self._pedir("POST", f"/users/{pessoa['id']}/credentials/sso", json={"email": email, "provider": PROVEDOR})
+        return pessoa["id"]
+
+    def garantir_alvo(self, recurso_id, nome, host, porta, usuario):
+        dados = {
+            "name": f"den-{recurso_id}", "description": nome,
+            "options": {"kind": "Ssh", "host": host, "port": porta, "username": usuario, "allow_insecure_algos": False,
+                        "auth": {"kind": "PublicKey"}},
+            # Pedido e aprovação acontecem no Den, nunca direto no bastion.
+            "ticket_requests_disabled": True, "ticket_require_approval": False, "require_approval": False,
+        }
+        alvo = self._achar("/targets", dados["name"])
+        if alvo:
+            self._pedir("PUT", f"/targets/{alvo['id']}", json=dados)
+            return alvo["id"]
+        return self._pedir("POST", "/targets", json=dados).json()["id"]
+
+    def garantir_papel(self, direito_id, nome, alvo_id):
+        papel = self._achar("/roles", f"den-{direito_id}")
+        if not papel:
+            papel = self._pedir("POST", "/roles", json={"name": f"den-{direito_id}", "description": nome}).json()
+        self._pedir("POST", f"/targets/{alvo_id}/roles/{papel['id']}", aceitos=(201, 409))
+        return papel["id"]
+
+    # ------------------------------------------------------------------ acesso
+
+    def conceder(self, email, recurso, direito, expira_em):
+        pessoa = self.garantir_pessoa(email)
+        alvo = self.garantir_alvo(recurso["id"], recurso["nome"], recurso["host"], recurso["porta"], recurso["usuario"])
+        papel = self.garantir_papel(direito["id"], direito["nome"], alvo)
+        r = self._pedir("POST", f"/users/{pessoa}/roles/{papel}", aceitos=(201, 409), json={"expires_at": expira_em})
+        if r.status_code == 409:
+            # Já tinha o papel: vale o prazo desta concessão.
+            self._pedir("PUT", f"/users/{pessoa}/roles/{papel}", json={"expires_at": expira_em})
+
+    def retirar(self, email, recurso_id, direito_id):
+        """Tira o papel e derruba as sessões abertas naquele alvo: revogar não espera a pessoa sair."""
+        pessoa = self._achar("/users", email, "username")
+        papel = self._achar("/roles", f"den-{direito_id}")
+        if pessoa and papel:
+            self._pedir("DELETE", f"/users/{pessoa['id']}/roles/{papel['id']}", aceitos=(200, 204, 404))
+        alvo = self._achar("/targets", f"den-{recurso_id}")
+        if pessoa and alvo:
+            for sessao in self.sessoes(email, so_ativas=True):
+                if any(t.get("target_id") == alvo["id"] for t in sessao.get("target_sessions", [])):
+                    self._pedir("POST", f"/sessions/{sessao['id']}/close", aceitos=(200, 201, 404))
+
+    def sessoes(self, email=None, so_ativas=False, limite=100):
+        parametros = {"limit": limite, "active_only": so_ativas}
+        if email:
+            parametros["username"] = email
+        return self._pedir("GET", "/sessions", params=parametros).json()["items"]
+
+    def encerrar(self, sessao_id):
+        self._pedir("POST", f"/sessions/{sessao_id}/close", aceitos=(200, 201, 404))
+
+    def gravacoes(self, sessao_id):
+        return self._pedir("GET", f"/sessions/{sessao_id}/recordings").json()

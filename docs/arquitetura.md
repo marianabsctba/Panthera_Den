@@ -35,15 +35,17 @@ navegador -> borda (Caddy) -> console e API do Den -> PostgreSQL da célula
 | **Borda** | Caddy | TLS, cabeçalhos de segurança e o que pode passar de cada serviço |
 | **Provedor de identidade** | Keycloak | Login, senha, autenticador, passkey, OIDC e SAML, proteção contra força bruta |
 | **Motor de autorização** | OpenFGA (modelo Zanzibar) | "Pode ou não pode", com a validade de cada acesso |
+| **Bastion** | Warpgate | SSH, bancos e Kubernetes com sessão gravada; papel com validade por acesso privilegiado |
 | **API e console** | FastAPI e React | Catálogo, pedidos, decisões, concessões, auditoria e organizações |
 | **Banco** | PostgreSQL | Dados do Den com RLS, e bancos separados para o provedor e o motor |
-| **Propagador** | Python | Entrega a saída ao motor, em ordem por chave |
+| **Propagador** | Python | Entrega a saída ao motor, ao bastion e ao provedor, em ordem por chave |
 | **Expirador** | Python | Vence as concessões e registra na auditoria |
 
 | Projeto | Licença |
 |---|---|
 | Keycloak | Apache-2.0 |
 | OpenFGA | Apache-2.0 |
+| Warpgate | Apache-2.0 |
 | PostgreSQL | PostgreSQL License |
 | Caddy | Apache-2.0 |
 
@@ -104,18 +106,34 @@ Escrita, e coberta por `testes/fase0/testar_base.py`:
 
 Pendências de segurança antes de qualquer dado real:
 
-- Exigir o autenticador para todas as pessoas no fluxo de login do provedor. Hoje só a primeira pessoa administradora é obrigada.
 - TLS entre os componentes da célula. Hoje falam em 127.0.0.1 e na rede interna do Docker, sem cifra.
 - Backup cifrado do banco da célula, com conferência de restauração.
 - Âncora externa da cadeia de auditoria: quem tem o banco inteiro consegue refazer a cadeia, então o resumo precisa sair da célula de tempos em tempos.
 - Limite de requisições na borda.
-- A API de verificação para sistemas da organização, com chave por organização. Hoje os testes perguntam direto ao motor.
 
 ### Fase 1: acesso privilegiado (PAM)
 
-- OpenBao como cofre, com segredos dinâmicos e rotação.
-- Warpgate na frente de SSH, RDP, Kubernetes e bancos, com gravação de sessão e sem revelar a senha.
-- O acesso privilegiado aprovado no Den abre a sessão no bastion pelo tempo concedido.
+Concluída, e coberta por `testes/fase1/testar_acesso_privilegiado.py`:
+
+- [x] Autenticador obrigatório para toda conta nova no provedor, e passkeys liberadas.
+- [x] Criar pessoa no Den abre a conta no provedor, com senha temporária mostrada uma vez e trocada na primeira entrada.
+- [x] Suspender e desligar bloqueiam a conta e derrubam as sessões no provedor, menos quando a pessoa continua ativa em outra organização.
+- [x] Chave de API por organização e a pergunta "pode?" (`POST /api/v1/verificar`), respondida pelo motor.
+- [x] Servidor atrás do bastion: vira alvo, e o bastion entra com chave própria, sem senha do servidor no Den.
+- [x] Acesso privilegiado aprovado vira papel com validade no bastion; revogação e vencimento tiram o papel e derrubam a sessão aberta.
+- [x] SSH pelo bastion exige aprovação no navegador, com o login do provedor e o autenticador.
+- [x] Sessões dos servidores na console, filtradas pela organização, com opção de derrubar.
+
+Decisões:
+
+- **Usuário técnico no master:** a API de administração do Keycloak recusa token de conta de serviço do próprio reino (testado, inclusive com a ferramenta dele). O Den usa um usuário `den-contas` no reino master com só os papéis de gerenciar pessoas do reino do Den.
+- **Um bastion por célula:** os alvos de cada organização têm nome próprio (`den-<id do recurso>`), e a console só mostra as sessões dos alvos da organização.
+- **Mesmo usuário no bastion para a mesma pessoa:** quem está em duas organizações tem um usuário só lá, com os papéis de cada uma.
+
+Limites:
+
+- A sessão SSH de ponta a ponta (entrar num servidor pelo bastion, aprovar no navegador, ver a gravação) ainda não tem teste automático: o teste confere papel, validade, política de credencial e o login do bastion pelo provedor.
+- O OpenBao, como cofre das senhas de alvos que não aceitam chave, fica para a próxima etapa: o Warpgate já sabe buscar credenciais nele.
 
 ### Fase 2: governança (IGA)
 

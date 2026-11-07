@@ -7,99 +7,16 @@ organizações, perfis, segregação de quem pede e quem aprova, entrega ao moto
 desligamento, idempotência e a cadeia de auditoria. Cada rodada cria organizações novas, com apelido próprio.
 """
 
-import html
-import os
-import re
-import secrets
 import sys
-import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-import httpx
 import psycopg
-from psycopg.rows import dict_row
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "trabalhador"))
-from den_trabalhador import autorizacao  # noqa: E402
-
-ENV = os.getenv("DEN_ENV", "/opt/panthera-den/.env")
-VALORES = dict(linha.strip().split("=", 1) for linha in open(ENV, encoding="utf-8") if "=" in linha and not linha.startswith("#"))
-PUBLICO = VALORES["DEN_ENDERECO_PUBLICO"]
-ADMIN_DO_PROVEDOR = "http://127.0.0.1:8180/identidade"
-RODADA = secrets.token_hex(3)
-
-resultados = []
-
-
-def registrar(nome, ok, detalhe=""):
-    resultados.append(ok)
-    print(("  ok   " if ok else "  FALHA ") + nome + ("" if ok else f"  ({detalhe})"), flush=True)
-
-
-def esperar(condicao, segundos=10):
-    fim = time.monotonic() + segundos
-    while time.monotonic() < fim:
-        if condicao():
-            return True
-        time.sleep(0.25)
-    return condicao()
-
-
-banco = psycopg.connect(f"postgresql://den_admin:{VALORES['BANCO_SENHA']}@{VALORES['DEN_BANCO_ENDERECO']}/den", autocommit=True, row_factory=dict_row)
-motor = autorizacao.Motor.do_env(VALORES)
-
-
-# ------------------------------------------------------------------ provedor
-
-def token_do_provedor():
-    r = httpx.post(f"{ADMIN_DO_PROVEDOR}/realms/master/protocol/openid-connect/token", data={
-        "grant_type": "password", "client_id": "admin-cli", "username": "den-instalacao", "password": VALORES["KEYCLOAK_ADMIN_SENHA"]})
-    r.raise_for_status()
-    return r.json()["access_token"]
-
-
-ADMIN = {"Authorization": f"Bearer {token_do_provedor()}"}
-
-
-def conta_no_provedor(email, senha):
-    r = httpx.post(f"{ADMIN_DO_PROVEDOR}/admin/realms/den/users", headers=ADMIN, json={
-        "username": email, "email": email, "emailVerified": True, "enabled": True, "firstName": "Teste", "lastName": RODADA,
-        "credentials": [{"type": "password", "value": senha, "temporary": False}]})
-    assert r.status_code == 201, r.text
-
-
-def entrar(email, senha, organizacao=None):
-    """Faz o que o navegador faz: vai ao provedor, preenche o formulário e volta com o código."""
-    nav = httpx.Client(verify=False, timeout=20)
-    r = nav.get(f"{PUBLICO}/api/entrar" + (f"?organizacao={organizacao}" if organizacao else ""), follow_redirects=True)
-    acao = re.search(r'<form[^>]*id="kc-form-login"[^>]*action="([^"]+)"', r.text)
-    assert acao, "formulário de login não encontrado"
-    r = nav.post(html.unescape(acao.group(1)), data={"username": email, "password": senha, "credentialId": ""}, follow_redirects=False)
-    # Senha certa: o provedor manda de volta ao Den com o código. Errada: mostra o formulário de novo, com 200.
-    if r.status_code in (302, 303) and r.headers["location"].startswith(PUBLICO + "/api/entrar/retorno"):
-        r = nav.get(r.headers["location"], follow_redirects=False)
-    return nav, r
-
-
-def pessoa(org_id, nome, perfil):
-    email = f"{nome.lower()}-{RODADA}@den.test"
-    senha = secrets.token_urlsafe(18)
-    banco.execute("INSERT INTO identidades (organizacao_id, tipo, nome, email, perfil) VALUES (%s, 'pessoa', %s, %s, %s)", (org_id, nome, email, perfil))
-    conta_no_provedor(email, senha)
-    nav, r = entrar(email, senha)
-    assert r.status_code == 303 and r.headers["location"] == "/", f"entrada de {nome} falhou: {r.status_code} {r.headers.get('location')}"
-    return nav
-
-
-def organizacao(apelido):
-    return banco.execute("INSERT INTO organizacoes (apelido, nome) VALUES (%s, %s) RETURNING id", (apelido, apelido.title())).fetchone()["id"]
-
-
-def api(nav, metodo, rota, **kwargs):
-    return nav.request(metodo, PUBLICO + rota, **kwargs)
-
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from apoio import (RODADA, api, autorizacao, banco, conta_no_provedor, entrar, esperar, fim, motor, organizacao, pessoa,  # noqa: E402
+                   registrar)
 
 # ------------------------------------------------------------------ cenário
 
@@ -261,5 +178,4 @@ print("== entrega")
 atrasadas = banco.execute("SELECT count(*) AS n FROM saida WHERE concluida_em IS NULL AND organizacao_id IN (%s, %s)", (org_a, org_b)).fetchone()["n"]
 registrar("nada ficou para entregar", esperar(lambda: banco.execute("SELECT count(*) AS n FROM saida WHERE concluida_em IS NULL AND organizacao_id IN (%s, %s)", (org_a, org_b)).fetchone()["n"] == 0), atrasadas)
 
-print(f"\n{sum(resultados)} de {len(resultados)} conferências passaram")
-sys.exit(0 if all(resultados) else 1)
+fim()

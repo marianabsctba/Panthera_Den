@@ -2,7 +2,7 @@ import { Alert, Button, Group, Modal, NumberInput, SegmentedControl, Select, Sta
 import { useState } from "react";
 
 import { detalhe, enviar, useDados, useEu, usePode } from "../api";
-import { AcoesDaLinha, Busca, Cabecalho, Carregando, Data, Estado, Painel, Tabela } from "../componentes";
+import { AcoesDaLinha, Busca, Cabecalho, Carregando, Data, Estado, Painel, SegredoUmaVez, Tabela } from "../componentes";
 import { ESTADOS, PERFIS, TIPOS, falta } from "../formato";
 
 export interface Identidade {
@@ -11,7 +11,7 @@ export interface Identidade {
   estado_do_dono: string | null; acessos: number;
 }
 
-function NovaIdentidade({ aberta, aoFechar, aoCriar }: { aberta: boolean; aoFechar: () => void; aoCriar: () => void }) {
+function NovaIdentidade({ aberta, aoFechar, aoCriar }: { aberta: boolean; aoFechar: () => void; aoCriar: (senha: string | null) => void }) {
   const [tipo, setTipo] = useState("pessoa");
   const [nome, setNome] = useState("");
   const [email, setEmail] = useState("");
@@ -35,8 +35,9 @@ function NovaIdentidade({ aberta, aoFechar, aoCriar }: { aberta: boolean; aoFech
       setErro(await detalhe(r));
       return;
     }
+    const criada = await r.json();
     setNome(""); setEmail(""); setExterno(""); setFinalidade("");
-    aoCriar();
+    aoCriar(criada.senha_temporaria ?? null);
   };
 
   return (
@@ -106,6 +107,7 @@ export function Identidades() {
   const [busca, setBusca] = useState("");
   const [criando, setCriando] = useState(false);
   const [mudanca, setMudanca] = useState<{ alvo: Identidade; estado: string } | null>(null);
+  const [senha, setSenha] = useState<string | null>(null);
   const rota = `/api/identidades?tipo=${tipo}&busca=${encodeURIComponent(busca)}`;
   const { dados, erro, recarregar } = useDados<{ itens: Identidade[]; proxima: string | null }>(rota);
   const gerir = pode("gerir_identidades");
@@ -140,7 +142,9 @@ export function Identidades() {
         )}
         {dados?.proxima && <Text size="xs" c="dimmed" mt="sm">Mostrando as primeiras 100. Refine a busca para ver as outras.</Text>}
       </Painel>
-      <NovaIdentidade aberta={criando} aoFechar={() => setCriando(false)} aoCriar={() => { setCriando(false); recarregar(); }} />
+      <NovaIdentidade aberta={criando} aoFechar={() => setCriando(false)} aoCriar={(s) => { setCriando(false); setSenha(s); recarregar(); }} />
+      <SegredoUmaVez titulo="Conta criada" segredo={senha} aoFechar={() => setSenha(null)}
+        explicacao="Entregue esta senha temporária à pessoa por um canal seguro. Na primeira entrada ela cria uma senha nova e cadastra o autenticador. A senha não aparece de novo." />
       <MudarEstado alvo={mudanca?.alvo ?? null} estado={mudanca?.estado ?? "suspensa"} aoFechar={() => setMudanca(null)} aoMudar={() => { setMudanca(null); recarregar(); }} />
     </>
   );

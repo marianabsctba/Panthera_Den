@@ -1,4 +1,4 @@
-import { ActionIcon, Badge, Box, Card, Center, Group, Loader, Menu, Popover, Table, Text, TextInput, Title } from "@mantine/core";
+import { ActionIcon, Badge, Box, Button, Card, Center, Code, CopyButton, Group, Loader, Menu, Modal, Popover, Stack, Table, Text, TextInput, Title } from "@mantine/core";
 import { IconDots, IconHelp, IconSearch } from "@tabler/icons-react";
 import { useEffect, useState, type ReactNode } from "react";
 
@@ -116,5 +116,23 @@ export function AcoesDaLinha({ rotulo, itens }: { rotulo: string; itens: { texto
         </Menu.Dropdown>
       </Menu>
     </Box>
+  );
+}
+
+/** Senha ou chave que o Den não guarda: aparece uma vez, com botão de copiar, e some ao fechar. */
+export function SegredoUmaVez({ titulo, explicacao, segredo, aoFechar }: { titulo: string; explicacao: string; segredo: string | null; aoFechar: () => void }) {
+  return (
+    <Modal opened={!!segredo} onClose={aoFechar} title={titulo} closeOnClickOutside={false}>
+      <Stack>
+        <Text size="sm">{explicacao}</Text>
+        <Group gap="xs" wrap="nowrap">
+          <Code className="mono" style={{ flex: 1, padding: "8px 10px", fontSize: 14 }}>{segredo}</Code>
+          <CopyButton value={segredo ?? ""}>
+            {({ copied, copy }) => <Button variant={copied ? "default" : "filled"} onClick={copy}>{copied ? "Copiado" : "Copiar"}</Button>}
+          </CopyButton>
+        </Group>
+        <Group justify="flex-end"><Button variant="subtle" color="gray" onClick={aoFechar}>Fechar</Button></Group>
+      </Stack>
+    </Modal>
   );
 }

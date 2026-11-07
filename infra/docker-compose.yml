@@ -65,9 +65,11 @@ services:
     restart: unless-stopped
     networks: [den]
 
+  # Roda só quando a versão do motor muda (infra/subir.sh), não a cada subida.
   autorizacao-esquema:
     image: openfga/openfga:${OPENFGA_VERSAO}
     container_name: den-autorizacao-esquema
+    profiles: ["manutencao"]
     command: ["migrate"]
     depends_on:
       banco:
@@ -83,8 +85,8 @@ services:
     container_name: den-autorizacao
     command: ["run"]
     depends_on:
-      autorizacao-esquema:
-        condition: service_completed_successfully
+      banco:
+        condition: service_healthy
     environment:
       OPENFGA_DATASTORE_ENGINE: postgres
       OPENFGA_DATASTORE_URI: postgres://openfga:${OPENFGA_BANCO_SENHA}@banco:5432/openfga?sslmode=disable
@@ -104,6 +106,21 @@ services:
       retries: 60
     restart: unless-stopped
     networks: [den]
+
+  # Bastion de acesso privilegiado: SSH, bancos e Kubernetes passam por ele, com sessão gravada.
+  # Na rede da máquina, porque recebe as conexões das pessoas e alcança os servidores da organização.
+  bastion:
+    image: ghcr.io/warp-tech/warpgate:${WARPGATE_VERSAO}
+    container_name: den-bastion
+    command: ["run", "--enable-admin-token"]
+    network_mode: host
+    environment:
+      WARPGATE_ADMIN_TOKEN: ${DEN_BASTION_CHAVE}
+      # Confia na autoridade da borda para falar com o provedor de identidade, além das públicas.
+      SSL_CERT_FILE: /data/confianca.pem
+    volumes:
+      - ./bastion:/data
+    restart: unless-stopped
 
   borda:
     image: caddy:2.11-alpine

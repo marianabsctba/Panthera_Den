@@ -2,11 +2,11 @@ import { Alert, Button, Group, Modal, Stack, Text, TextInput } from "@mantine/co
 import { useState } from "react";
 
 import { detalhe, enviar, useDados } from "../api";
-import { Cabecalho, Carregando, Data, Estado, Painel, Tabela } from "../componentes";
+import { Cabecalho, Carregando, Data, Estado, Painel, SegredoUmaVez, Tabela } from "../componentes";
 
 interface Organizacao { id: string; apelido: string; nome: string; celula: string; estado: string; criada_em: string }
 
-function NovaOrganizacao({ aberta, aoFechar, aoCriar }: { aberta: boolean; aoFechar: () => void; aoCriar: () => void }) {
+function NovaOrganizacao({ aberta, aoFechar, aoCriar }: { aberta: boolean; aoFechar: () => void; aoCriar: (senha: string | null) => void }) {
   const [nome, setNome] = useState("");
   const [apelido, setApelido] = useState("");
   const [pessoa, setPessoa] = useState("");
@@ -19,8 +19,9 @@ function NovaOrganizacao({ aberta, aoFechar, aoCriar }: { aberta: boolean; aoFec
       setErro(await detalhe(r));
       return;
     }
+    const criada = await r.json();
     setNome(""); setApelido(""); setPessoa(""); setEmail("");
-    aoCriar();
+    aoCriar(criada.senha_temporaria ?? null);
   };
   return (
     <Modal opened={aberta} onClose={aoFechar} title="Nova organização">
@@ -41,6 +42,7 @@ function NovaOrganizacao({ aberta, aoFechar, aoCriar }: { aberta: boolean; aoFec
 
 export function Organizacoes() {
   const [criando, setCriando] = useState(false);
+  const [senha, setSenha] = useState<string | null>(null);
   const { dados, erro, recarregar } = useDados<Organizacao[]>("/api/organizacoes");
   return (
     <>
@@ -58,7 +60,9 @@ export function Organizacoes() {
           ]} />
         )}
       </Painel>
-      <NovaOrganizacao aberta={criando} aoFechar={() => setCriando(false)} aoCriar={() => { setCriando(false); recarregar(); }} />
+      <NovaOrganizacao aberta={criando} aoFechar={() => setCriando(false)} aoCriar={(s) => { setCriando(false); setSenha(s); recarregar(); }} />
+      <SegredoUmaVez titulo="Organização criada" segredo={senha} aoFechar={() => setSenha(null)}
+        explicacao="Esta é a senha temporária da pessoa administradora. Entregue por um canal seguro: ela não aparece de novo." />
     </>
   );
 }

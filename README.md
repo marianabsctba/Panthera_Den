@@ -6,7 +6,7 @@ Identidade, governança e acesso privilegiado (IAM, IGA e PAM) open source, para
 
 O Den guarda quem existe em cada organização, o que cada um pode pedir, quem aprovou e até quando o acesso vale. O login fica num provedor de identidade de verdade e a resposta "pode ou não pode" fica num motor de autorização feito para milhões de consultas: o Den decide e registra, e os dois aplicam. Tudo numa tela só, em português, com várias organizações isoladas na mesma instalação.
 
-**Estado:** em construção. A fase 0 (a base) está escrita e tem teste; as fases seguintes estão em [docs/arquitetura.md](docs/arquitetura.md).
+**Estado:** em construção. As fases 0 (a base) e 1 (acesso privilegiado) estão prontas e testadas; as seguintes estão em [docs/arquitetura.md](docs/arquitetura.md).
 
 ## O que faz
 
@@ -22,8 +22,19 @@ O Den guarda quem existe em cada organização, o que cada um pode pedir, quem a
 - Acesso com prazo vence sozinho: o motor de autorização recusa depois do vencimento, mesmo que a retirada ainda não tenha chegado.
 - Pedido repetido com a mesma chave não vira dois pedidos.
 
+**Acesso privilegiado (PAM)**
+- Servidor cadastrado no Den fica atrás do bastion, que entra nele com chave própria: a senha do servidor não circula.
+- O acesso aprovado vira um papel com validade no bastion, que corta sozinho no vencimento.
+- SSH só abre depois de a pessoa aprovar no navegador, já logada com autenticador.
+- Toda sessão é gravada. Revogar derruba a sessão aberta na hora, e a console mostra quem está dentro de qual servidor.
+
+**Para os sistemas da organização**
+- Chave de API por organização, mostrada uma vez só.
+- Uma pergunta, "pode?", respondida pelo motor de autorização. Na dúvida, a resposta é não.
+
 **Entrar**
-- Login pelo provedor de identidade da instalação, com senha forte, autenticador e proteção contra força bruta. A console nunca vê a senha.
+- Login pelo provedor de identidade da instalação, com senha forte, autenticador obrigatório para todo mundo, passkey e proteção contra força bruta. A console nunca vê a senha.
+- Criar uma pessoa no Den abre a conta dela no provedor. Suspender ou desligar bloqueia a conta e derruba as sessões, a não ser que ela continue ativa em outra organização.
 - O console de administração do provedor não passa pela borda: só se chega a ele pela própria máquina.
 
 **Provar**
@@ -42,7 +53,7 @@ navegador -> borda -> console e API do Den -> banco da célula (RLS por organiza
         provedor de identidade          sistemas perguntam "pode?"
 ```
 
-O Keycloak faz o login e o OpenFGA responde as perguntas de autorização, sem alteração no código deles. Tudo o que é do Den fica em volta: banco PostgreSQL com isolamento por organização, API em Python, console em React e os trabalhadores que entregam e vencem os acessos. Uma instalação é uma célula; para crescer, sobe outra célula igual. Os princípios, os componentes e as decisões estão em [docs/arquitetura.md](docs/arquitetura.md).
+O Keycloak faz o login, o OpenFGA responde as perguntas de autorização e o Warpgate é o bastion, sem alteração no código deles. Tudo o que é do Den fica em volta: banco PostgreSQL com isolamento por organização, API em Python, console em React e os trabalhadores que entregam e vencem os acessos. Uma instalação é uma célula; para crescer, sobe outra célula igual. Os princípios, os componentes e as decisões estão em [docs/arquitetura.md](docs/arquitetura.md).
 
 ## Instalar
 
@@ -76,12 +87,13 @@ Requer o mesmo ambiente da instalação. Os testes rodam contra os serviços ins
 
 ```bash
 sudo bash infra/subir.sh --email pessoa@exemplo.test
-sudo bash testes/rodar.sh testes/fase0/testar_base.py
+sudo bash testes/rodar.sh testes/fase0/testar_base.py testes/fase1/testar_acesso_privilegiado.py
 ```
 
 | Pasta | O que cobre |
 |---|---|
 | `testes/fase0` | entrada pelo provedor, isolamento, perfis, pedidos, motor de autorização, vencimento, desligamento e auditoria |
+| `testes/fase1` | contas no provedor, autenticador obrigatório, chaves de API e acesso privilegiado pelo bastion |
 
 A console fica em `web/`. Para mexer nela com recarga automática:
 

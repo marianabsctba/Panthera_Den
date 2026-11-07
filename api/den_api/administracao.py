@@ -1,5 +1,6 @@
 """Panorama, auditoria e organizações."""
 
+import logging
 import re
 
 import psycopg
@@ -77,6 +78,13 @@ def criar_organizacao(dados: NovaOrganizacao, request: Request, sessao=Depends(e
     """A organização nasce com a primeira pessoa administradora. Ela entra pelo provedor com esse e-mail."""
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,38}[a-z0-9]", dados.apelido):
         raise HTTPException(status_code=422, detail="Use letras minúsculas, números e hífen no apelido.")
+    sujeito, senha = None, None
+    if request.app.state.provedor_admin:
+        try:
+            sujeito, senha = request.app.state.provedor_admin.criar_conta(dados.administrador_email, dados.administrador_nome)
+        except Exception:
+            logging.getLogger("den_api").exception("falha ao criar a conta no provedor")
+            raise HTTPException(status_code=503, detail="O provedor de identidade não respondeu. Tente de novo em instantes.") from None
     with da_organizacao(request, sessao) as con:
         try:
             with con.transaction():
@@ -88,11 +96,11 @@ def criar_organizacao(dados: NovaOrganizacao, request: Request, sessao=Depends(e
         # Os dados da nova só se gravam sob o RLS dela.
         con.execute("SELECT set_config('den.organizacao', %s, true)", (str(nova["id"]),))
         admin = con.execute(
-            """INSERT INTO identidades (organizacao_id, tipo, nome, email, perfil) VALUES (%s, 'pessoa', %s, %s, 'administrador')
-               RETURNING id""", (nova["id"], dados.administrador_nome.strip(), dados.administrador_email)).fetchone()
+            """INSERT INTO identidades (organizacao_id, tipo, nome, email, externo_id, perfil) VALUES (%s, 'pessoa', %s, %s, %s, 'administrador')
+               RETURNING id""", (nova["id"], dados.administrador_nome.strip(), dados.administrador_email, sujeito)).fetchone()
         con.execute(
             """INSERT INTO auditoria (organizacao_id, ator_id, ator, acao, alvo_tipo, alvo_id, dados)
                VALUES (%s, NULL, %s, 'organizacao.criada', 'identidade', %s, %s)""",
             (nova["id"], f"plataforma: {sessao['nome']}", str(admin["id"]), Jsonb({"administrador": str(admin["id"])})))
         con.execute("SELECT set_config('den.organizacao', %s, true)", (str(sessao["organizacao_id"]),))
-    return {"id": nova["id"], "celula": nova["celula"], "administrador_id": admin["id"]}
+    return {"id": nova["id"], "celula": nova["celula"], "administrador_id": admin["id"], "senha_temporaria": senha}

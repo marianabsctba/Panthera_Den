@@ -1,20 +1,25 @@
-import { Alert, Badge, Button, Group, Modal, NumberInput, Select, Stack, Switch, Table, Text, TextInput } from "@mantine/core";
+import { Alert, Badge, Button, Code, Group, Modal, NumberInput, Select, Stack, Switch, Table, Text, TextInput } from "@mantine/core";
 import { useState } from "react";
 
-import { detalhe, enviar, useDados, usePode } from "../api";
+import { detalhe, enviar, useDados, useEu, usePode } from "../api";
 import { Cabecalho, Carregando, Painel, Privilegiado, Vazio } from "../componentes";
 import { TIPOS_DE_RECURSO } from "../formato";
 
 export interface Direito { id: string; recurso_id: string; nome: string; privilegiado: boolean; exige_aprovacao: boolean; horas_maximas: number | null; vigentes: number }
-export interface Recurso { id: string; tipo: string; nome: string; criado_em: string; direitos: Direito[] }
+export interface Recurso { id: string; tipo: string; nome: string; criado_em: string; alvo_host: string | null; alvo_porta: number | null; alvo_usuario: string | null; direitos: Direito[] }
 
 function NovoRecurso({ aberto, aoFechar, aoCriar }: { aberto: boolean; aoFechar: () => void; aoCriar: () => void }) {
   const [tipo, setTipo] = useState("aplicacao");
   const [nome, setNome] = useState("");
+  const [bastion, setBastion] = useState(false);
+  const [host, setHost] = useState("");
+  const [porta, setPorta] = useState<number | string>(22);
+  const [usuario, setUsuario] = useState("");
   const [erro, setErro] = useState<string | null>(null);
   const criar = async () => {
     setErro(null);
-    const r = await enviar("/api/recursos", { tipo, nome });
+    const alvo = tipo === "servidor" && bastion ? { alvo_host: host.trim(), alvo_porta: Number(porta), alvo_usuario: usuario.trim() } : {};
+    const r = await enviar("/api/recursos", { tipo, nome, ...alvo });
     if (!r.ok) {
       setErro(await detalhe(r));
       return;
@@ -27,6 +32,18 @@ function NovoRecurso({ aberto, aoFechar, aoCriar }: { aberto: boolean; aoFechar:
       <Stack>
         <Select label="Tipo" value={tipo} onChange={(v) => setTipo(v ?? "aplicacao")} allowDeselect={false} data={Object.entries(TIPOS_DE_RECURSO).map(([value, label]) => ({ value, label }))} />
         <TextInput label="Nome" placeholder="ERP, banco de vendas, conta da nuvem" value={nome} onChange={(e) => setNome(e.currentTarget.value)} required />
+        {tipo === "servidor" && (
+          <>
+            <Switch label="Acesso pelo bastion" description="SSH com sessão gravada, liberado só pelo tempo aprovado" checked={bastion} onChange={(e) => setBastion(e.currentTarget.checked)} />
+            {bastion && (
+              <Group grow align="flex-start">
+                <TextInput label="Endereço" placeholder="10.0.0.12" value={host} onChange={(e) => setHost(e.currentTarget.value)} required />
+                <NumberInput label="Porta" min={1} max={65535} value={porta} onChange={setPorta} />
+                <TextInput label="Usuário" placeholder="admin" value={usuario} onChange={(e) => setUsuario(e.currentTarget.value)} required />
+              </Group>
+            )}
+          </>
+        )}
         {erro && <Alert color="red" variant="light" p="xs"><Text size="sm">{erro}</Text></Alert>}
         <Group justify="flex-end">
           <Button variant="subtle" color="gray" onClick={aoFechar}>Cancelar</Button>
@@ -71,6 +88,7 @@ function NovoDireito({ recurso, aoFechar, aoCriar }: { recurso: Recurso | null; 
 }
 
 export function Catalogo() {
+  const eu = useEu();
   const pode = usePode();
   const [criando, setCriando] = useState(false);
   const [noRecurso, setNoRecurso] = useState<Recurso | null>(null);
@@ -84,7 +102,12 @@ export function Catalogo() {
       {!dados ? <Carregando erro={erro} /> : dados.length === 0 ? <Painel><Vazio>Nenhum recurso cadastrado.</Vazio></Painel> : (
         <Stack>
           {dados.map((r) => (
-            <Painel key={r.id} titulo={r.nome} acao={<Group gap="xs"><Badge variant="light" color="gray" tt="none">{TIPOS_DE_RECURSO[r.tipo]}</Badge>{gerir && <Button size="xs" onClick={() => setNoRecurso(r)}>Novo direito</Button>}</Group>}>
+            <Painel key={r.id} titulo={r.nome} acao={<Group gap="xs"><Badge variant="light" color="gray" tt="none">{TIPOS_DE_RECURSO[r.tipo]}</Badge>{r.alvo_host && <Badge variant="outline" color="pink" tt="none">bastion</Badge>}{gerir && <Button size="xs" onClick={() => setNoRecurso(r)}>Novo direito</Button>}</Group>}>
+              {r.alvo_host && (
+                <Text size="xs" c="dimmed" mb="sm">
+                  Com o acesso liberado, entre com <Code className="mono">{`ssh -p 2232 "${eu.email}:den-${r.id}"@${window.location.hostname}`}</Code>
+                </Text>
+              )}
               {r.direitos.length === 0 ? <Text size="sm" c="dimmed">Nenhum direito ainda.</Text> : (
                 <Table>
                   <Table.Thead><Table.Tr><Table.Th>Direito</Table.Th><Table.Th>Aprovação</Table.Th><Table.Th>Prazo máximo</Table.Th><Table.Th ta="right">Vigentes</Table.Th></Table.Tr></Table.Thead>

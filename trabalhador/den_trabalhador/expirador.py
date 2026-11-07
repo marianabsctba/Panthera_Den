@@ -34,6 +34,15 @@ def uma_volta(banco):
             dados = {"concessao_id": str(c["id"]), "identidade_id": str(c["identidade_id"]), "direito_id": str(c["direito_id"])}
             con.execute("INSERT INTO saida (organizacao_id, tipo, chave, dados) VALUES (%s, 'autorizacao.retirar', %s, %s)",
                         (c["organizacao_id"], f"{c['identidade_id']}:{c['direito_id']}", Jsonb(dados)))
+            # O bastion já corta sozinho no vencimento; a retirada derruba a sessão que ainda estiver aberta.
+            alvo = con.execute(
+                """SELECT i.email, r.id AS recurso_id, d.id AS direito_id FROM identidades i, direitos d JOIN recursos r ON r.id = d.recurso_id
+                    WHERE i.id = %s AND d.id = %s AND r.alvo_host IS NOT NULL AND i.email IS NOT NULL""",
+                (c["identidade_id"], c["direito_id"])).fetchone()
+            if alvo:
+                con.execute("INSERT INTO saida (organizacao_id, tipo, chave, dados) VALUES (%s, 'bastion.retirar', %s, %s)",
+                            (c["organizacao_id"], f"bastion:{c['identidade_id']}:{c['direito_id']}",
+                             Jsonb({**dados, "email": alvo["email"], "recurso": {"id": str(alvo["recurso_id"])}, "direito": {"id": str(alvo["direito_id"])}})))
             con.execute(
                 """INSERT INTO auditoria (organizacao_id, ator, acao, alvo_tipo, alvo_id, dados)
                    VALUES (%s, 'Den: prazo', 'acesso.vencido', 'concessao', %s, %s)""",

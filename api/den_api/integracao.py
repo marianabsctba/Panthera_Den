@@ -1,0 +1,137 @@
+"""O Den para fora: chaves de API, a pergunta "pode?" dos sistemas da organização e as sessões do bastion."""
+
+import hashlib
+import re
+import secrets
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, Field
+
+from den_api import permissoes
+from den_api.nucleo import auditar, da_organizacao, exige
+
+rotas = APIRouter()
+PREFIXO = "den_"
+
+
+def _resumo(chave):
+    return hashlib.sha256(chave.encode()).hexdigest()
+
+
+# ------------------------------------------------------------------ chaves de API
+
+class NovaChave(BaseModel):
+    nome: str = Field(min_length=1, max_length=120)
+
+
+@rotas.get("/api/chaves")
+def listar_chaves(request: Request, sessao=Depends(exige(permissoes.GERIR_CHAVES))):
+    with da_organizacao(request, sessao) as con:
+        return con.execute("""SELECT c.id, c.nome, c.inicio, c.criada_em, c.usada_em, c.revogada_em, i.nome AS criada_por
+                                FROM chaves_de_api c JOIN identidades i ON i.id = c.criada_por ORDER BY c.criada_em DESC""").fetchall()
+
+
+@rotas.post("/api/chaves", status_code=201)
+def criar_chave(dados: NovaChave, request: Request, sessao=Depends(exige(permissoes.GERIR_CHAVES))):
+    """A chave aparece uma vez só. O Den guarda o resumo dela e os primeiros caracteres, para reconhecer depois."""
+    chave = PREFIXO + secrets.token_urlsafe(32)
+    with da_organizacao(request, sessao) as con:
+        linha = con.execute(
+            "INSERT INTO chaves_de_api (organizacao_id, nome, inicio, resumo, criada_por) VALUES (%s, %s, %s, %s, %s) RETURNING id",
+            (sessao["organizacao_id"], dados.nome.strip(), chave[:12], _resumo(chave), sessao["identidade_id"])).fetchone()
+        auditar(con, request, sessao, "chave.criada", "chave", linha["id"], {"nome": dados.nome, "inicio": chave[:12]})
+    return {"id": linha["id"], "chave": chave}
+
+
+@rotas.post("/api/chaves/{chave_id}/revogar")
+def revogar_chave(chave_id: UUID, request: Request, sessao=Depends(exige(permissoes.GERIR_CHAVES))):
+    with da_organizacao(request, sessao) as con:
+        linha = con.execute("UPDATE chaves_de_api SET revogada_em = now() WHERE id = %s AND revogada_em IS NULL RETURNING nome",
+                            (chave_id,)).fetchone()
+        if not linha:
+            raise HTTPException(status_code=409, detail="Esta chave não está ativa.")
+        auditar(con, request, sessao, "chave.revogada", "chave", chave_id, {"nome": linha["nome"]})
+    return {"revogada": True}
+
+
+# ------------------------------------------------------------------ pode?
+
+class Pergunta(BaseModel):
+    # O id da identidade no Den, o e-mail da pessoa ou o identificador da máquina ou do agente.
+    identidade: str = Field(min_length=1, max_length=512)
+    direito: UUID
+
+
+def _organizacao_da_chave(request: Request):
+    cabecalho = request.headers.get("authorization", "")
+    chave = cabecalho[7:].strip() if cabecalho[:7].lower() == "bearer " else ""
+    if not chave.startswith(PREFIXO) or len(chave) > 100:
+        raise HTTPException(status_code=401, headers={"WWW-Authenticate": "Bearer"})
+    with request.app.state.banco.connection() as con:
+        linha = con.execute("SELECT * FROM den_chave(%s)", (_resumo(chave),)).fetchone()
+    if not linha:
+        raise HTTPException(status_code=401, headers={"WWW-Authenticate": "Bearer"})
+    return linha["organizacao_id"]
+
+
+@rotas.post("/api/v1/verificar")
+def verificar(pergunta: Pergunta, request: Request):
+    """Na dúvida, nega: identidade ou direito de outra organização, identidade parada ou motor fora do ar, a resposta é não.
+    Só o motor de autorização decide, então o prazo de cada acesso vale aqui também."""
+    organizacao = _organizacao_da_chave(request)
+    with request.app.state.banco.connection() as con, con.transaction():
+        con.execute("SELECT set_config('den.organizacao', %s, true)", (str(organizacao),))
+        campo = "i.id = %s::uuid" if re.fullmatch(r"[0-9a-fA-F-]{36}", pergunta.identidade) else "(lower(i.email) = lower(%s) OR i.externo_id = %s)"
+        valores = [pergunta.identidade] if "uuid" in campo else [pergunta.identidade, pergunta.identidade]
+        quem = con.execute(f"""SELECT i.id FROM identidades i WHERE {campo} AND i.estado = 'ativa'
+                                 AND (i.expira_em IS NULL OR i.expira_em > now())""", valores).fetchall()
+        direito = con.execute("SELECT id FROM direitos WHERE id = %s", (pergunta.direito,)).fetchone()
+    if len(quem) != 1 or not direito:
+        return {"pode": False}
+    try:
+        return {"pode": request.app.state.motor.pode(quem[0]["id"], direito["id"])}
+    except Exception:
+        return {"pode": False, "motivo": "motor de autorização indisponível"}
+
+
+# ------------------------------------------------------------------ sessões do bastion
+
+def _alvos_da_organizacao(con):
+    return {f"den-{r['id']}": r["nome"] for r in con.execute("SELECT id, nome FROM recursos WHERE alvo_host IS NOT NULL").fetchall()}
+
+
+def _sessoes_da_organizacao(request, sessao, so_ativas=False):
+    if not request.app.state.bastion:
+        raise HTTPException(status_code=503, detail="O bastion não está configurado nesta instalação.")
+    with da_organizacao(request, sessao) as con:
+        alvos = _alvos_da_organizacao(con)
+    # Uma instalação, um bastion: o que é de outra organização nem sai daqui.
+    resultado = []
+    for s in request.app.state.bastion.sessoes(so_ativas=so_ativas, limite=500):
+        nomes = [(t.get("target") or {}).get("name") for t in s.get("target_sessions", [])]
+        da_org = [n for n in nomes if n in alvos]
+        if da_org:
+            resultado.append({"id": s["id"], "pessoa": s.get("username"), "protocolo": s.get("protocol"), "origem": s.get("remote_address"),
+                              "inicio": s.get("started"), "fim": s.get("ended"), "alvo": alvos[da_org[0]], "ativa": not s.get("ended")})
+    return resultado
+
+
+@rotas.get("/api/sessoes")
+def listar_sessoes(request: Request, ativas: bool = False, sessao=Depends(exige(permissoes.VER_SESSOES))):
+    try:
+        return _sessoes_da_organizacao(request, sessao, ativas)
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=503, detail="O bastion não respondeu.") from None
+
+
+@rotas.post("/api/sessoes/{sessao_id}/encerrar")
+def encerrar_sessao(sessao_id: UUID, request: Request, sessao=Depends(exige(permissoes.REVOGAR_ACESSOS))):
+    if str(sessao_id) not in {s["id"] for s in _sessoes_da_organizacao(request, sessao, True)}:
+        raise HTTPException(status_code=404)
+    request.app.state.bastion.encerrar(sessao_id)
+    with da_organizacao(request, sessao) as con:
+        auditar(con, request, sessao, "sessao.encerrada", "sessao_do_bastion", sessao_id)
+    return {"encerrada": True}

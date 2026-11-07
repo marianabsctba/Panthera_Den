@@ -1,0 +1,52 @@
+import { Button, Group, Modal, SegmentedControl, Stack, Text } from "@mantine/core";
+import { useState } from "react";
+
+import { enviar, useDados, usePode } from "../api";
+import { AcoesDaLinha, Cabecalho, Carregando, Data, Estado, Painel, Tabela } from "../componentes";
+
+interface Sessao { id: string; pessoa: string | null; protocolo: string; origem: string | null; inicio: string; fim: string | null; alvo: string; ativa: boolean }
+
+export function Sessoes() {
+  const pode = usePode();
+  const [ativas, setAtivas] = useState("1");
+  const [encerrando, setEncerrando] = useState<Sessao | null>(null);
+  const { dados, erro, recarregar } = useDados<Sessao[]>(`/api/sessoes?ativas=${ativas === "1"}`);
+  const encerrar = async () => {
+    await enviar(`/api/sessoes/${encerrando!.id}/encerrar`);
+    setEncerrando(null);
+    recarregar();
+  };
+  return (
+    <>
+      <Cabecalho titulo="Sessões" ajuda="Quem está, ou esteve, dentro dos servidores pelo bastion. Toda sessão é gravada.">
+        <SegmentedControl size="xs" value={ativas} onChange={setAtivas} data={[{ value: "1", label: "Agora" }, { value: "0", label: "Todas" }]} />
+        <Button onClick={recarregar}>Atualizar</Button>
+      </Cabecalho>
+      <Painel>
+        {!dados ? <Carregando erro={erro} /> : (
+          <Tabela linhas={dados} chave={(s) => s.id} vazio={ativas === "1" ? "Ninguém conectado agora." : "Nenhuma sessão ainda."} colunas={[
+            { titulo: "Pessoa", celula: (s) => <Text size="sm">{s.pessoa ?? "-"}</Text> },
+            { titulo: "Servidor", celula: (s) => <Text size="sm">{s.alvo}</Text> },
+            { titulo: "Protocolo", celula: (s) => <Text size="sm" tt="uppercase">{s.protocolo}</Text> },
+            { titulo: "De onde", celula: (s) => <Text size="xs" className="mono">{s.origem ?? "-"}</Text> },
+            { titulo: "Início", celula: (s) => <Data valor={s.inicio} /> },
+            { titulo: "Fim", celula: (s) => <Data valor={s.fim} /> },
+            { titulo: "Estado", celula: (s) => <Estado tipo={s.ativa ? "vigente" : "vencida"}>{s.ativa ? "Conectada" : "Encerrada"}</Estado> },
+            { titulo: "", celula: (s) => s.ativa && pode("revogar_acessos") ? (
+              <AcoesDaLinha rotulo="Ações da sessão" itens={[{ texto: "Derrubar agora", perigo: true, aoClicar: () => setEncerrando(s) }]} />
+            ) : null },
+          ]} />
+        )}
+      </Painel>
+      <Modal opened={!!encerrando} onClose={() => setEncerrando(null)} title="Derrubar sessão">
+        <Stack>
+          <Text size="sm"><b>{encerrando?.pessoa}</b> sai de <b>{encerrando?.alvo}</b> agora. O acesso continua valendo: para tirar de vez, revogue em Acessos.</Text>
+          <Group justify="flex-end">
+            <Button variant="subtle" color="gray" onClick={() => setEncerrando(null)}>Cancelar</Button>
+            <Button variant="filled" color="red" onClick={encerrar}>Derrubar</Button>
+          </Group>
+        </Stack>
+      </Modal>
+    </>
+  );
+}

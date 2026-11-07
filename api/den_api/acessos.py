@@ -34,6 +34,23 @@ class Revogacao(BaseModel):
     motivo: str = Field(min_length=3, max_length=1000)
 
 
+def _avisar_bastion(con, organizacao_id, tipo, identidade_id, direito_id, concessao_id, expira_em=None):
+    """Acesso a servidor atrás do bastion vai também para ele. Só pessoa entra pelo bastion: ela aprova a sessão no navegador."""
+    alvo = con.execute(
+        """SELECT i.email, r.id AS recurso_id, r.nome AS recurso, r.alvo_host, r.alvo_porta, r.alvo_usuario, d.nome AS direito
+             FROM identidades i, direitos d JOIN recursos r ON r.id = d.recurso_id
+            WHERE i.id = %s AND d.id = %s AND i.tipo = 'pessoa' AND i.email IS NOT NULL AND r.alvo_host IS NOT NULL""",
+        (identidade_id, direito_id)).fetchone()
+    if not alvo:
+        return
+    avisar_saida(con, organizacao_id, tipo, f"bastion:{identidade_id}:{direito_id}", {
+        "concessao_id": str(concessao_id), "email": alvo["email"], "expira_em": expira_em,
+        "recurso": {"id": str(alvo["recurso_id"]), "nome": alvo["recurso"], "host": alvo["alvo_host"], "porta": alvo["alvo_porta"],
+                    "usuario": alvo["alvo_usuario"]},
+        "direito": {"id": str(direito_id), "nome": alvo["direito"]},
+    })
+
+
 def conceder(con, request, sessao, pedido_id, identidade, direito, duracao):
     """Grava a concessão e o aviso ao motor de autorização na mesma transação."""
     linha = con.execute(
@@ -47,6 +64,8 @@ def conceder(con, request, sessao, pedido_id, identidade, direito, duracao):
         "concessao_id": str(linha["id"]), "identidade_id": str(identidade["id"]), "direito_id": str(direito["id"]),
         "expira_em": linha["expira_em"].isoformat() if linha["expira_em"] else None,
     })
+    _avisar_bastion(con, sessao["organizacao_id"], "bastion.conceder", identidade["id"], direito["id"], linha["id"],
+                    linha["expira_em"].isoformat() if linha["expira_em"] else None)
     auditar(con, request, sessao, "acesso.concedido", "concessao", linha["id"], {
         "identidade_id": str(identidade["id"]), "direito_id": str(direito["id"]), "pedido_id": str(pedido_id) if pedido_id else None,
         "expira_em": linha["expira_em"].isoformat() if linha["expira_em"] else None, "privilegiado": direito["privilegiado"],
@@ -66,6 +85,7 @@ def revogar(con, request, sessao, concessoes, motivo):
         avisar_saida(con, sessao["organizacao_id"], "autorizacao.retirar", chave_da_autorizacao(c["identidade_id"], c["direito_id"]), {
             "concessao_id": str(c["id"]), "identidade_id": str(c["identidade_id"]), "direito_id": str(c["direito_id"]),
         })
+        _avisar_bastion(con, sessao["organizacao_id"], "bastion.retirar", c["identidade_id"], c["direito_id"], c["id"])
         auditar(con, request, sessao, "acesso.revogado", "concessao", c["id"], {
             "identidade_id": str(c["identidade_id"]), "direito_id": str(c["direito_id"]), "motivo": motivo,
         })

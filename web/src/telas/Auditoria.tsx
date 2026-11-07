@@ -13,6 +13,7 @@ const ACOES: Record<string, string> = {
   "recurso.criado": "Criou recurso", "direito.criado": "Criou direito", "pedido.criado": "Pediu acesso", "pedido.aprovado": "Aprovou pedido",
   "pedido.negado": "Negou pedido", "acesso.concedido": "Acesso concedido", "acesso.revogado": "Acesso revogado", "acesso.vencido": "Acesso venceu",
   "organizacao.criada": "Criou organização", "instalacao.criada": "Instalação criada",
+  "chave.criada": "Criou chave de API", "chave.revogada": "Revogou chave de API", "sessao.encerrada": "Derrubou sessão no servidor",
 };
 
 export function Auditoria() {

@@ -1,10 +1,11 @@
-"""Entrega a saída do Den ao motor de autorização.
+"""Entrega a saída do Den aos outros sistemas: o motor de autorização, o bastion e o provedor de identidade.
 
     DEN_ENV=/opt/panthera-den/.env python -m den_trabalhador.propagador
 
 Pode rodar em quantas cópias quiser: cada uma trava o que pegou (SKIP LOCKED) e ninguém entrega duas vezes
 ao mesmo tempo. Mudanças da mesma chave saem em ordem: a mais nova espera a anterior ser entregue.
 Falhou, tenta de novo com espera crescente até 5 minutos, sem segurar a fila das outras chaves.
+O motor recebe em lote; o bastion e o provedor, um por um, porque cada chamada é uma mudança separada lá.
 """
 
 import logging
@@ -15,7 +16,7 @@ import time
 import psycopg
 from psycopg.rows import dict_row
 
-from den_trabalhador import autorizacao, comum
+from den_trabalhador import autorizacao, bastion, comum, provedor
 
 LOTE = 100
 ESPERA_MAXIMA = 300
@@ -38,30 +39,64 @@ def _tupla(item):
     return autorizacao.tupla(d["identidade_id"], d["direito_id"])
 
 
-def _entregar(motor, itens):
+class Destinos:
+    def __init__(self, valores):
+        self.motor = autorizacao.Motor.do_env(valores)
+        # Sem bastion ou conta de serviço configurados, as entregas para eles esperam com erro na fila, sem travar o resto.
+        self.bastion = bastion.Bastion.do_env(valores) if valores.get("DEN_BASTION_CHAVE") else None
+        self.provedor = provedor.Provedor.do_env(valores) if valores.get("DEN_PROVEDOR_SEGREDO") else None
+
+
+def _entregar_ao_motor(motor, itens):
     motor.gravar(conceder=[_tupla(i) for i in itens if i["tipo"] == "autorizacao.conceder"],
                  retirar=[_tupla(i) for i in itens if i["tipo"] == "autorizacao.retirar"])
 
 
-def uma_volta(banco, motor):
+def _entregar_um(destinos, item):
+    d, tipo = item["dados"], item["tipo"]
+    if tipo.startswith("autorizacao."):
+        _entregar_ao_motor(destinos.motor, [item])
+    elif tipo.startswith("bastion."):
+        if not destinos.bastion:
+            raise RuntimeError("bastion não configurado")
+        if tipo == "bastion.conceder":
+            destinos.bastion.conceder(d["email"], d["recurso"], d["direito"], d["expira_em"])
+        else:
+            destinos.bastion.retirar(d["email"], d["recurso"]["id"], d["direito"]["id"])
+    elif tipo.startswith("provedor."):
+        if not destinos.provedor:
+            raise RuntimeError("conta de serviço do provedor não configurada")
+        if tipo == "provedor.bloquear":
+            destinos.provedor.bloquear(d["sujeito"])
+        else:
+            destinos.provedor.liberar(d["sujeito"])
+    else:
+        raise RuntimeError(f"tipo de saída desconhecido: {tipo}")
+
+
+def uma_volta(banco, destinos):
     """Devolve quantos itens foram entregues."""
     with banco.connection() as con, con.transaction():
         itens = _pegar(con)
         if not itens:
             return 0
         entregues, falhas = [], []
+        do_motor = [i for i in itens if i["tipo"].startswith("autorizacao.")]
+        outros = [i for i in itens if not i["tipo"].startswith("autorizacao.")]
         try:
-            _entregar(motor, itens)
-            entregues = itens
+            if do_motor:
+                _entregar_ao_motor(destinos.motor, do_motor)
+            entregues += do_motor
         except Exception as erro:
             # O lote é tudo ou nada: um item ruim não pode prender os outros. Separa e tenta um por um.
-            log.warning("lote de %d recusado (%s); tentando um por um", len(itens), erro)
-            for item in itens:
-                try:
-                    _entregar(motor, [item])
-                    entregues.append(item)
-                except Exception as erro_do_item:
-                    falhas.append((item, str(erro_do_item)[:500]))
+            log.warning("lote de %d recusado (%s); tentando um por um", len(do_motor), erro)
+            outros = do_motor + outros
+        for item in outros:
+            try:
+                _entregar_um(destinos, item)
+                entregues.append(item)
+            except Exception as erro_do_item:
+                falhas.append((item, str(erro_do_item)[:500]))
         if entregues:
             con.execute("UPDATE saida SET concluida_em = now(), erro = NULL WHERE id = ANY(%s)", ([i["id"] for i in entregues],))
         for item, erro in falhas:
@@ -76,7 +111,7 @@ def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
     valores = comum.ler_env()
     banco = comum.banco(valores, "den_trabalhador", "DEN_TRABALHADOR_SENHA")
-    motor = autorizacao.Motor.do_env(valores)
+    destinos = Destinos(valores)
     escuta = psycopg.connect(comum.url(valores, "den_trabalhador", "DEN_TRABALHADOR_SENHA"), autocommit=True, row_factory=dict_row)
     escuta.execute("LISTEN den_saida")
 
@@ -88,7 +123,7 @@ def main():
     log.info("propagador ligado (pid %d)", os.getpid())
     while not parar:
         try:
-            if uma_volta(banco, motor) == LOTE:
+            if uma_volta(banco, destinos) == LOTE:
                 continue
         except Exception:
             log.exception("volta do propagador falhou")

@@ -8,13 +8,15 @@ PEDIR_PARA_OUTROS = "pedir_para_outros"
 DECIDIR_PEDIDOS = "decidir_pedidos"
 REVOGAR_ACESSOS = "revogar_acessos"
 VER_AUDITORIA = "ver_auditoria"
+VER_SESSOES = "ver_sessoes"
+GERIR_CHAVES = "gerir_chaves"
 
 PERFIS = {
     "administrador": {VER_CATALOGO, GERIR_IDENTIDADES, GERIR_CATALOGO, PEDIR_ACESSO, PEDIR_PARA_OUTROS, DECIDIR_PEDIDOS,
-                      REVOGAR_ACESSOS, VER_AUDITORIA},
+                      REVOGAR_ACESSOS, VER_AUDITORIA, VER_SESSOES, GERIR_CHAVES},
     "aprovador": {VER_CATALOGO, PEDIR_ACESSO, DECIDIR_PEDIDOS},
     # Quem audita vê tudo e não muda nada, nem pede acesso: assim o que ele confere não passa por ele.
-    "auditor": {VER_CATALOGO, VER_AUDITORIA},
+    "auditor": {VER_CATALOGO, VER_AUDITORIA, VER_SESSOES},
     "membro": {VER_CATALOGO, PEDIR_ACESSO},
 }
 
