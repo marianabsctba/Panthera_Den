@@ -1,0 +1,103 @@
+"""Entrega a saída do Den ao motor de autorização.
+
+    DEN_ENV=/opt/panthera-den/.env python -m den_trabalhador.propagador
+
+Pode rodar em quantas cópias quiser: cada uma trava o que pegou (SKIP LOCKED) e ninguém entrega duas vezes
+ao mesmo tempo. Mudanças da mesma chave saem em ordem: a mais nova espera a anterior ser entregue.
+Falhou, tenta de novo com espera crescente até 5 minutos, sem segurar a fila das outras chaves.
+"""
+
+import logging
+import os
+import signal
+import time
+
+import psycopg
+from psycopg.rows import dict_row
+
+from den_trabalhador import autorizacao, comum
+
+LOTE = 100
+ESPERA_MAXIMA = 300
+log = logging.getLogger("den_propagador")
+parar = False
+
+
+def _pegar(con):
+    return con.execute(f"""
+        SELECT id, tipo, chave, dados, tentativas FROM saida s
+         WHERE concluida_em IS NULL AND proxima_em <= now()
+           AND NOT EXISTS (SELECT 1 FROM saida a WHERE a.chave = s.chave AND a.concluida_em IS NULL AND a.id < s.id)
+         ORDER BY id LIMIT {LOTE} FOR UPDATE SKIP LOCKED""").fetchall()
+
+
+def _tupla(item):
+    d = item["dados"]
+    if item["tipo"] == "autorizacao.conceder":
+        return autorizacao.tupla(d["identidade_id"], d["direito_id"], d.get("expira_em"))
+    return autorizacao.tupla(d["identidade_id"], d["direito_id"])
+
+
+def _entregar(motor, itens):
+    motor.gravar(conceder=[_tupla(i) for i in itens if i["tipo"] == "autorizacao.conceder"],
+                 retirar=[_tupla(i) for i in itens if i["tipo"] == "autorizacao.retirar"])
+
+
+def uma_volta(banco, motor):
+    """Devolve quantos itens foram entregues."""
+    with banco.connection() as con, con.transaction():
+        itens = _pegar(con)
+        if not itens:
+            return 0
+        entregues, falhas = [], []
+        try:
+            _entregar(motor, itens)
+            entregues = itens
+        except Exception as erro:
+            # O lote é tudo ou nada: um item ruim não pode prender os outros. Separa e tenta um por um.
+            log.warning("lote de %d recusado (%s); tentando um por um", len(itens), erro)
+            for item in itens:
+                try:
+                    _entregar(motor, [item])
+                    entregues.append(item)
+                except Exception as erro_do_item:
+                    falhas.append((item, str(erro_do_item)[:500]))
+        if entregues:
+            con.execute("UPDATE saida SET concluida_em = now(), erro = NULL WHERE id = ANY(%s)", ([i["id"] for i in entregues],))
+        for item, erro in falhas:
+            espera = min(2 ** min(item["tentativas"], 9), ESPERA_MAXIMA)
+            con.execute("UPDATE saida SET tentativas = tentativas + 1, proxima_em = now() + make_interval(secs => %s), erro = %s WHERE id = %s",
+                        (espera, erro, item["id"]))
+            log.error("entrega %s falhou (tentativa %d): %s", item["id"], item["tentativas"] + 1, erro)
+        return len(entregues)
+
+
+def main():
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    valores = comum.ler_env()
+    banco = comum.banco(valores, "den_trabalhador", "DEN_TRABALHADOR_SENHA")
+    motor = autorizacao.Motor.do_env(valores)
+    escuta = psycopg.connect(comum.url(valores, "den_trabalhador", "DEN_TRABALHADOR_SENHA"), autocommit=True, row_factory=dict_row)
+    escuta.execute("LISTEN den_saida")
+
+    def encerrar(*_):
+        global parar
+        parar = True
+    signal.signal(signal.SIGTERM, encerrar)
+    signal.signal(signal.SIGINT, encerrar)
+    log.info("propagador ligado (pid %d)", os.getpid())
+    while not parar:
+        try:
+            if uma_volta(banco, motor) == LOTE:
+                continue
+        except Exception:
+            log.exception("volta do propagador falhou")
+            time.sleep(2)
+        # Espera um aviso de saída nova, ou 1 segundo para pegar as que estavam esperando nova tentativa.
+        for _ in escuta.notifies(timeout=1.0, stop_after=1):
+            pass
+    banco.close()
+
+
+if __name__ == "__main__":
+    main()

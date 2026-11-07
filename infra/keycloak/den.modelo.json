@@ -1,0 +1,63 @@
+{
+  "realm": "den",
+  "displayName": "Panthera Den",
+  "enabled": true,
+  "sslRequired": "external",
+  "registrationAllowed": false,
+  "loginWithEmailAllowed": true,
+  "duplicateEmailsAllowed": false,
+  "resetPasswordAllowed": false,
+  "rememberMe": false,
+  "bruteForceProtected": true,
+  "permanentLockout": false,
+  "failureFactor": 10,
+  "waitIncrementSeconds": 60,
+  "maxFailureWaitSeconds": 900,
+  "maxDeltaTimeSeconds": 43200,
+  "passwordPolicy": "length(12) and notUsername and notEmail and passwordHistory(5)",
+  "accessTokenLifespan": 300,
+  "ssoSessionIdleTimeout": 1800,
+  "ssoSessionMaxLifespan": 36000,
+  "otpPolicyType": "totp",
+  "otpPolicyAlgorithm": "HmacSHA1",
+  "otpPolicyDigits": 6,
+  "otpPolicyPeriod": 30,
+  "eventsEnabled": true,
+  "eventsExpiration": 7776000,
+  "adminEventsEnabled": true,
+  "adminEventsDetailsEnabled": true,
+  "clients": [
+    {
+      "clientId": "den-console",
+      "name": "Panthera Den",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "clientAuthenticatorType": "client-secret",
+      "secret": "__SEGREDO__",
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "frontchannelLogout": true,
+      "redirectUris": ["__PUBLICO__/api/entrar/retorno"],
+      "webOrigins": ["__PUBLICO__"],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "__PUBLICO__/"
+      }
+    }
+  ],
+  "users": [
+    {
+      "username": "__EMAIL__",
+      "email": "__EMAIL__",
+      "emailVerified": true,
+      "enabled": true,
+      "firstName": "__PRIMEIRO_NOME__",
+      "lastName": "__SOBRENOME__",
+      "credentials": [{ "type": "password", "value": "__SENHA__", "temporary": true }],
+      "requiredActions": ["CONFIGURE_TOTP"]
+    }
+  ]
+}

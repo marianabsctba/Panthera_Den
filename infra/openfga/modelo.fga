@@ -1,0 +1,14 @@
+model
+  schema 1.1
+
+type identidade
+
+# Cada direito do catálogo é um objeto. Quem tem o acesso é titular dele.
+type direito
+  relations
+    define titular: [identidade, identidade with ate]
+
+# Acesso com prazo: o motor recusa depois do vencimento, mesmo que a retirada ainda não tenha chegado.
+condition ate(agora: timestamp, expira_em: timestamp) {
+  agora < expira_em
+}

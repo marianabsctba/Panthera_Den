@@ -1,0 +1,123 @@
+# Uma célula do Den. Portas só em 127.0.0.1: quem fala com a rede é a borda.
+# Para crescer, sobe outra célula igual e o roteador manda cada organização para a sua (docs/arquitetura.md).
+services:
+  banco:
+    image: postgres:18
+    container_name: den-banco
+    command: ["postgres", "-c", "max_connections=400", "-c", "shared_buffers=512MB", "-c", "wal_compression=on",
+              "-c", "log_min_duration_statement=500"]
+    environment:
+      POSTGRES_USER: den_admin
+      POSTGRES_PASSWORD: ${BANCO_SENHA}
+      POSTGRES_DB: den
+      KEYCLOAK_SENHA: ${KEYCLOAK_BANCO_SENHA}
+      OPENFGA_SENHA: ${OPENFGA_BANCO_SENHA}
+    ports:
+      - "127.0.0.1:${DEN_BANCO_PORTA:-5455}:5432"
+    volumes:
+      - den-banco:/var/lib/postgresql
+      - ./banco/iniciar.sh:/docker-entrypoint-initdb.d/iniciar.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U den_admin -d den"]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+      start_period: 30s
+    restart: unless-stopped
+    networks: [den]
+
+  # Provedor de identidade: login, MFA, passkeys, OIDC e SAML. Sem alteração no código dele.
+  identidade:
+    image: quay.io/keycloak/keycloak:${KEYCLOAK_VERSAO}
+    container_name: den-identidade
+    command: ["start", "--import-realm"]
+    depends_on:
+      banco:
+        condition: service_healthy
+    environment:
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://banco:5432/keycloak
+      KC_DB_USERNAME: keycloak
+      KC_DB_PASSWORD: ${KEYCLOAK_BANCO_SENHA}
+      KC_HOSTNAME: ${DEN_ENDERECO_PUBLICO}/identidade
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+      KC_HTTP_RELATIVE_PATH: /identidade
+      KC_HTTP_ENABLED: "true"
+      KC_PROXY_HEADERS: xforwarded
+      KC_HEALTH_ENABLED: "true"
+      KC_HTTP_MANAGEMENT_RELATIVE_PATH: /
+      KC_METRICS_ENABLED: "true"
+      KC_BOOTSTRAP_ADMIN_USERNAME: den-instalacao
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_SENHA}
+      JAVA_OPTS_KC_HEAP: "-XX:MaxRAMPercentage=60"
+    ports:
+      - "127.0.0.1:8180:8080"
+      - "127.0.0.1:9180:9000"
+    volumes:
+      - ./keycloak/den.json:/opt/keycloak/data/import/den.json:ro
+    healthcheck:
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /health/ready HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q '\"UP\"' <&3"]
+      interval: 10s
+      timeout: 5s
+      retries: 60
+      start_period: 60s
+    restart: unless-stopped
+    networks: [den]
+
+  autorizacao-esquema:
+    image: openfga/openfga:${OPENFGA_VERSAO}
+    container_name: den-autorizacao-esquema
+    command: ["migrate"]
+    depends_on:
+      banco:
+        condition: service_healthy
+    environment:
+      OPENFGA_DATASTORE_ENGINE: postgres
+      OPENFGA_DATASTORE_URI: postgres://openfga:${OPENFGA_BANCO_SENHA}@banco:5432/openfga?sslmode=disable
+    networks: [den]
+
+  # Motor de autorização (modelo Zanzibar). Responde "pode ou não pode" para os sistemas da organização.
+  autorizacao:
+    image: openfga/openfga:${OPENFGA_VERSAO}
+    container_name: den-autorizacao
+    command: ["run"]
+    depends_on:
+      autorizacao-esquema:
+        condition: service_completed_successfully
+    environment:
+      OPENFGA_DATASTORE_ENGINE: postgres
+      OPENFGA_DATASTORE_URI: postgres://openfga:${OPENFGA_BANCO_SENHA}@banco:5432/openfga?sslmode=disable
+      OPENFGA_DATASTORE_MAX_OPEN_CONNS: "60"
+      OPENFGA_AUTHN_METHOD: preshared
+      OPENFGA_AUTHN_PRESHARED_KEYS: ${DEN_FGA_CHAVE}
+      OPENFGA_PLAYGROUND_ENABLED: "false"
+      OPENFGA_LOG_FORMAT: json
+      OPENFGA_CHECK_QUERY_CACHE_ENABLED: "true"
+    ports:
+      - "127.0.0.1:8280:8080"
+      - "127.0.0.1:8281:8081"
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/grpc_health_probe", "-addr=127.0.0.1:8081"]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+    restart: unless-stopped
+    networks: [den]
+
+  borda:
+    image: caddy:2.11-alpine
+    container_name: den-borda
+    network_mode: host
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - den-borda-dados:/data
+      - den-borda-config:/config
+    restart: unless-stopped
+
+volumes:
+  den-banco:
+  den-borda-dados:
+  den-borda-config:
+
+networks:
+  den:

@@ -1,0 +1,160 @@
+"""API e console do Panthera Den.
+
+    DEN_ENV=/opt/panthera-den/.env uvicorn den_api.app:app --port 8700
+
+A organização de cada consulta vem da sessão e vira a definição do RLS da transação. Nenhuma rota
+aceita organização vinda do navegador, então um id de outra organização simplesmente não é encontrado.
+A API não guarda estado na memória: dá para rodar quantas cópias forem precisas atrás da borda.
+"""
+
+import logging
+import os
+import secrets
+from contextlib import asynccontextmanager
+from pathlib import Path
+from urllib.parse import quote
+
+from fastapi import FastAPI, Request, Response
+from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+from psycopg.rows import dict_row
+from psycopg_pool import ConnectionPool
+
+from den_api import acessos, administracao, catalogo, entrada
+from den_api.nucleo import COOKIE, HORAS_DE_SESSAO, ler_env, origem, resumo_do_token
+
+log = logging.getLogger("den_api")
+ESTATICO = Path(__file__).parent / "estatico"
+COOKIE_DA_ENTRADA = "den_entrada"
+SEGURANCA = {
+    "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "X-Frame-Options": "DENY",
+    "Cross-Origin-Opener-Policy": "same-origin",
+}
+
+
+@asynccontextmanager
+async def ciclo_de_vida(app):
+    valores = ler_env()
+    url = (f"postgresql://den_api:{valores['DEN_API_SENHA']}@"
+           f"{os.getenv('DEN_BANCO_ENDERECO', valores.get('DEN_BANCO_ENDERECO', '127.0.0.1:5455'))}/den")
+    # Conexões por cópia da API. Com muitas cópias, quem junta as conexões é o PgBouncer da célula (docs/arquitetura.md).
+    app.state.banco = ConnectionPool(url, min_size=2, max_size=int(valores.get("DEN_CONEXOES", "20")), open=True,
+                                     timeout=5, kwargs={"row_factory": dict_row})
+    app.state.provedor = entrada.Provedor(valores)
+    app.state.seguro = valores.get("DEN_ENDERECO_PUBLICO", "").startswith("https://")
+    yield
+    app.state.banco.close()
+
+
+app = FastAPI(title="Panthera Den", description="Identidade, governança e acesso privilegiado. Powered by Mariana BS.",
+              lifespan=ciclo_de_vida, docs_url=None, redoc_url=None, openapi_url=None)
+for modulo in (catalogo, acessos, administracao):
+    app.include_router(modulo.rotas)
+
+
+@app.middleware("http")
+async def cabecalhos(request: Request, chamada):
+    # Sem cabeçalho Origin é requisição fora do navegador; com ele, precisa ser a própria tela.
+    origem_do_pedido = request.headers.get("origin")
+    if request.method not in ("GET", "HEAD") and origem_do_pedido and origem_do_pedido.split("://")[-1] != request.headers.get("host"):
+        return Response(status_code=403)
+    resposta = await chamada(request)
+    resposta.headers.update(SEGURANCA)
+    chave = getattr(request.state, "chave_de_estilo", None)
+    if chave:
+        # A tela injeta uma tag de estilo: só aceita a que traz a chave desta resposta.
+        resposta.headers["Content-Security-Policy"] = (
+            f"default-src 'self'; style-src 'self' 'nonce-{chave}'; img-src 'self' data:; "
+            "frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+    resposta.headers["Cache-Control"] = "no-store" if request.url.path.startswith("/api/") else "no-cache"
+    return resposta
+
+
+@app.get("/api/saude")
+def saude(request: Request):
+    """Para quem monitora e para o balanceador: diz se esta cópia fala com o banco, e nada além disso."""
+    try:
+        with request.app.state.banco.connection(timeout=2) as con:
+            con.execute("SELECT 1")
+    except Exception:
+        return Response('{"banco": false}', status_code=503, media_type="application/json")
+    return {"banco": True}
+
+
+# ------------------------------------------------------------------ entrada
+
+def _voltar_com_erro(motivo):
+    return RedirectResponse("/?entrada=" + quote(motivo), status_code=303)
+
+
+@app.get("/api/entrar")
+def entrar(request: Request, organizacao: str = ""):
+    if organizacao and not organizacao.replace("-", "").isalnum():
+        return _voltar_com_erro("Organização inválida.")
+    try:
+        endereco, pedido = request.app.state.provedor.iniciar(organizacao or None)
+    except entrada.EntradaRecusada as erro:
+        return _voltar_com_erro(str(erro))
+    except Exception:
+        log.exception("provedor de identidade fora do ar")
+        return _voltar_com_erro("O provedor de identidade não respondeu. Tente de novo em instantes.")
+    resposta = RedirectResponse(endereco, status_code=303)
+    resposta.set_cookie(COOKIE_DA_ENTRADA, pedido, max_age=entrada.MINUTOS_DO_PEDIDO * 60, httponly=True,
+                        secure=request.app.state.seguro, samesite="lax", path="/api/entrar")
+    return resposta
+
+
+@app.get("/api/entrar/retorno")
+def retorno_da_entrada(request: Request, code: str = "", state: str = "", error: str = ""):
+    if error or not code:
+        return _voltar_com_erro("A entrada foi cancelada no provedor.")
+    try:
+        sujeito, email, organizacao = request.app.state.provedor.concluir(request.cookies.get(COOKIE_DA_ENTRADA), code, state)
+    except entrada.EntradaRecusada as erro:
+        return _voltar_com_erro(str(erro))
+    except Exception:
+        log.exception("falha ao concluir a entrada")
+        return _voltar_com_erro("Não foi possível concluir a entrada. Tente de novo.")
+    token = secrets.token_urlsafe(32)
+    with request.app.state.banco.connection() as con:
+        resultado = con.execute("SELECT resultado FROM den_abrir_sessao(%s, %s, %s, %s, %s, %s)",
+                                (sujeito, email, organizacao, resumo_do_token(token), HORAS_DE_SESSAO, origem(request))).fetchone()["resultado"]
+    if resultado == "desconhecida":
+        return _voltar_com_erro("Sua conta ainda não está liberada no Den. Peça a quem administra a sua organização.")
+    if resultado == "escolher_organizacao":
+        return _voltar_com_erro("Você está em mais de uma organização. Escreva o apelido dela para entrar.")
+    resposta = RedirectResponse("/", status_code=303)
+    resposta.set_cookie(COOKIE, token, max_age=HORAS_DE_SESSAO * 3600, httponly=True, secure=request.app.state.seguro, samesite="lax")
+    resposta.delete_cookie(COOKIE_DA_ENTRADA, path="/api/entrar")
+    return resposta
+
+
+@app.post("/api/sair")
+def sair(request: Request):
+    token = request.cookies.get(COOKIE)
+    if token:
+        with request.app.state.banco.connection() as con:
+            con.execute("SELECT den_fechar_sessao(%s)", (resumo_do_token(token),))
+    resposta = Response(status_code=204)
+    resposta.delete_cookie(COOKIE)
+    return resposta
+
+
+# ------------------------------------------------------------------ console
+
+app.mount("/estatico", StaticFiles(directory=ESTATICO), name="estatico")
+
+
+@app.get("/{caminho:path}", include_in_schema=False)
+def console(caminho: str, request: Request):
+    if caminho.startswith("api/"):
+        return Response(status_code=404)
+    pagina = ESTATICO / "console" / "index.html"
+    if not pagina.exists():
+        return HTMLResponse("A console ainda não foi construída: rode npm --prefix web run construir.", status_code=503)
+    chave = secrets.token_urlsafe(16)
+    request.state.chave_de_estilo = chave
+    return HTMLResponse(pagina.read_text(encoding="utf-8").replace("__CHAVE__", chave))

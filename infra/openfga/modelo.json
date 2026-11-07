@@ -1,0 +1,25 @@
+{
+  "schema_version": "1.1",
+  "type_definitions": [
+    { "type": "identidade" },
+    {
+      "type": "direito",
+      "relations": { "titular": { "this": {} } },
+      "metadata": {
+        "relations": {
+          "titular": { "directly_related_user_types": [ { "type": "identidade" }, { "type": "identidade", "condition": "ate" } ] }
+        }
+      }
+    }
+  ],
+  "conditions": {
+    "ate": {
+      "name": "ate",
+      "expression": "agora < expira_em",
+      "parameters": {
+        "agora": { "type_name": "TYPE_NAME_TIMESTAMP" },
+        "expira_em": { "type_name": "TYPE_NAME_TIMESTAMP" }
+      }
+    }
+  }
+}

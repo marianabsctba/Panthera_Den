@@ -1,3 +1,105 @@
 # Panthera Den
 
-Plataforma de identidade e acesso (IAM, PAM e IGA) do ecossistema Panthera, montada sobre projetos open source e pensada para larga escala.
+Identidade, governança e acesso privilegiado (IAM, IGA e PAM) open source, para pessoas, máquinas e agentes de IA, sem nenhum componente pago.
+
+**Powered by Mariana BS**
+
+O Den guarda quem existe em cada organização, o que cada um pode pedir, quem aprovou e até quando o acesso vale. O login fica num provedor de identidade de verdade e a resposta "pode ou não pode" fica num motor de autorização feito para milhões de consultas: o Den decide e registra, e os dois aplicam. Tudo numa tela só, em português, com várias organizações isoladas na mesma instalação.
+
+**Estado:** em construção. A fase 0 (a base) está escrita e tem teste; as fases seguintes estão em [docs/arquitetura.md](docs/arquitetura.md).
+
+## O que faz
+
+**Identidades**
+- Pessoas, máquinas e agentes de IA no mesmo catálogo. Máquina e agente sempre têm uma pessoa responsável, da mesma organização.
+- Agente de IA sempre tem finalidade e prazo, de no máximo 90 dias.
+- Suspender ou desligar alguém tira todos os acessos na hora, e os agentes de IA de quem saiu param junto.
+
+**Acesso**
+- Catálogo de recursos e direitos, com prazo máximo e regra de aprovação em cada direito.
+- Acesso privilegiado sempre passa por aprovação e dura no máximo 12 horas.
+- Quem pede, quem recebe e quem responde pela identidade não aprovam o próprio pedido.
+- Acesso com prazo vence sozinho: o motor de autorização recusa depois do vencimento, mesmo que a retirada ainda não tenha chegado.
+- Pedido repetido com a mesma chave não vira dois pedidos.
+
+**Entrar**
+- Login pelo provedor de identidade da instalação, com senha forte, autenticador e proteção contra força bruta. A console nunca vê a senha.
+- O console de administração do provedor não passa pela borda: só se chega a ele pela própria máquina.
+
+**Provar**
+- Trilha de auditoria que só acrescenta, encadeada por organização: alterar um registro por fora quebra a cadeia, e a tela mostra onde.
+
+## Como funciona
+
+```
+navegador -> borda -> console e API do Den -> banco da célula (RLS por organização)
+                 |                                  |
+                 |                         saída (gravada na mesma transação)
+                 |                                  |
+                 |                                  v
+                 |                  propagador -> motor de autorização
+                 v                                  ^
+        provedor de identidade          sistemas perguntam "pode?"
+```
+
+O Keycloak faz o login e o OpenFGA responde as perguntas de autorização, sem alteração no código deles. Tudo o que é do Den fica em volta: banco PostgreSQL com isolamento por organização, API em Python, console em React e os trabalhadores que entregam e vencem os acessos. Uma instalação é uma célula; para crescer, sobe outra célula igual. Os princípios, os componentes e as decisões estão em [docs/arquitetura.md](docs/arquitetura.md).
+
+## Instalar
+
+Requer Linux com Docker, systemd, curl e Python 3.12, rodando como root ou com `sudo`.
+
+```bash
+sudo bash infra/subir.sh --email pessoa@exemplo.test --nome "Nome da pessoa" --dominio den.exemplo.test
+```
+
+- `--dominio`: o endereço da console. Sem ele, usa `https://localhost` com certificado próprio.
+- `--organizacao` e `--apelido`: o nome e o apelido da organização da instalação.
+
+Rodar o mesmo comando de novo atualiza.
+
+### Primeiro acesso
+
+1. Abra `/opt/panthera-den/primeiro-acesso.txt`: tem o e-mail e uma senha temporária.
+2. Entre na console. O provedor pede uma senha nova e o autenticador.
+3. Apague o arquivo do primeiro acesso.
+
+## Documentação
+
+| Para | Onde |
+|---|---|
+| Entender o desenho, as decisões e as fases | [docs/arquitetura.md](docs/arquitetura.md) |
+| Relatar uma falha de segurança | [SECURITY.md](SECURITY.md) |
+
+## Desenvolver e testar
+
+Requer o mesmo ambiente da instalação. Os testes rodam contra os serviços instalados, ligados:
+
+```bash
+sudo bash infra/subir.sh --email pessoa@exemplo.test
+sudo bash testes/rodar.sh testes/fase0/testar_base.py
+```
+
+| Pasta | O que cobre |
+|---|---|
+| `testes/fase0` | entrada pelo provedor, isolamento, perfis, pedidos, motor de autorização, vencimento, desligamento e auditoria |
+
+A console fica em `web/`. Para mexer nela com recarga automática:
+
+```bash
+npm --prefix web install
+npm --prefix web run dev
+```
+
+Para gerar a versão que a API serve, use `npm --prefix web run construir`.
+
+## Licença
+
+[AGPL-3.0](LICENSE). A fonte da assinatura, Mr De Haviland, é distribuída sob a [SIL Open Font License](api/den_api/estatico/fontes/OFL-MrDeHaviland.txt).
+
+---
+
+<p align="center">
+  <strong>Panthera Den</strong><br>
+  Identidade, governança e acesso privilegiado open source.<br><br>
+  <strong>Powered by Mariana BS</strong>
+</p>

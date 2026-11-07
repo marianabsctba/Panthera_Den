@@ -1,0 +1,197 @@
+"""Catálogo: identidades (pessoas, máquinas e agentes de IA), recursos e os direitos que se pede em cada um."""
+
+from datetime import timedelta
+from typing import Literal
+from uuid import UUID
+
+import psycopg
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, Field
+
+from den_api import acessos, permissoes
+from den_api.nucleo import TAMANHO_DA_PAGINA, auditar, da_organizacao, exige
+
+rotas = APIRouter()
+
+DIAS_MAXIMOS_DO_AGENTE = 90
+
+
+class NovaIdentidade(BaseModel):
+    tipo: Literal["pessoa", "maquina", "agente"]
+    nome: str = Field(min_length=1, max_length=200)
+    email: str | None = Field(default=None, max_length=254, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+    externo_id: str | None = Field(default=None, max_length=512)
+    dono_id: UUID | None = None
+    perfil: Literal["administrador", "aprovador", "auditor", "membro"] = "membro"
+    finalidade: str | None = Field(default=None, max_length=500)
+    dias_de_validade: int | None = Field(default=None, ge=1, le=400)
+
+
+class NovoEstado(BaseModel):
+    estado: Literal["ativa", "suspensa", "desligada"]
+    motivo: str = Field(min_length=3, max_length=1000)
+
+
+@rotas.get("/api/identidades")
+def listar_identidades(request: Request, tipo: str = "", busca: str = "", depois: str = "",
+                       sessao=Depends(exige(permissoes.VER_CATALOGO))):
+    """Página por nome e id: a próxima começa depois da última, sem OFFSET, então a milésima página custa o mesmo que a primeira."""
+    filtros, valores = [], []
+    if tipo in ("pessoa", "maquina", "agente"):
+        filtros.append("i.tipo = %s")
+        valores.append(tipo)
+    if busca:
+        filtros.append("(i.nome ILIKE %s OR i.email ILIKE %s OR i.externo_id ILIKE %s)")
+        termo = "%" + busca.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")[:100] + "%"
+        valores += [termo, termo, termo]
+    if depois:
+        nome, _, ident = depois.rpartition("|")
+        try:
+            valores += [nome, str(UUID(ident))]
+        except ValueError:
+            raise HTTPException(status_code=422, detail="Página inválida.") from None
+        filtros.append("(i.nome, i.id) > (%s, %s::uuid)")
+    onde = ("WHERE " + " AND ".join(filtros)) if filtros else ""
+    with da_organizacao(request, sessao) as con:
+        linhas = con.execute(f"""
+            SELECT i.id, i.tipo, i.nome, i.email, i.externo_id, i.perfil, i.estado, i.expira_em, i.finalidade, i.criada_em,
+                   d.id AS dono_id, d.nome AS dono, d.estado AS estado_do_dono,
+                   (SELECT count(*) FROM concessoes c WHERE c.identidade_id = i.id AND c.revogada_em IS NULL) AS acessos
+              FROM identidades i LEFT JOIN identidades d ON d.id = i.dono_id
+              {onde} ORDER BY i.nome, i.id LIMIT {TAMANHO_DA_PAGINA + 1}""", valores).fetchall()
+    proxima = None
+    if len(linhas) > TAMANHO_DA_PAGINA:
+        linhas = linhas[:TAMANHO_DA_PAGINA]
+        proxima = f"{linhas[-1]['nome']}|{linhas[-1]['id']}"
+    return {"itens": linhas, "proxima": proxima}
+
+
+@rotas.post("/api/identidades", status_code=201)
+def criar_identidade(dados: NovaIdentidade, request: Request, sessao=Depends(exige(permissoes.GERIR_IDENTIDADES))):
+    if dados.tipo == "pessoa":
+        if not dados.email:
+            raise HTTPException(status_code=422, detail="Pessoa precisa de e-mail.")
+        if dados.dono_id or dados.finalidade:
+            raise HTTPException(status_code=422, detail="Pessoa não tem responsável nem finalidade.")
+    else:
+        if not dados.dono_id:
+            raise HTTPException(status_code=422, detail="Escolha a pessoa responsável.")
+        if dados.email or dados.perfil != "membro":
+            raise HTTPException(status_code=422, detail="Só pessoa tem e-mail e perfil.")
+    if dados.tipo == "agente":
+        if not dados.finalidade:
+            raise HTTPException(status_code=422, detail="Agente de IA precisa de finalidade.")
+        if not dados.dias_de_validade or dados.dias_de_validade > DIAS_MAXIMOS_DO_AGENTE:
+            raise HTTPException(status_code=422, detail=f"Agente de IA vale no máximo {DIAS_MAXIMOS_DO_AGENTE} dias. Renove quando vencer.")
+    validade = timedelta(days=dados.dias_de_validade) if dados.dias_de_validade else None
+    with da_organizacao(request, sessao) as con:
+        if dados.dono_id:
+            dono = con.execute("SELECT tipo, estado FROM identidades WHERE id = %s", (dados.dono_id,)).fetchone()
+            if not dono or dono["tipo"] != "pessoa" or dono["estado"] != "ativa":
+                raise HTTPException(status_code=422, detail="O responsável precisa ser uma pessoa ativa desta organização.")
+        try:
+            with con.transaction():
+                linha = con.execute(
+                    """INSERT INTO identidades (organizacao_id, tipo, nome, email, externo_id, dono_id, perfil, finalidade, expira_em)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, now() + %s) RETURNING id""",
+                    (sessao["organizacao_id"], dados.tipo, dados.nome.strip(), dados.email, dados.externo_id, dados.dono_id,
+                     dados.perfil, dados.finalidade, validade)).fetchone()
+        except psycopg.errors.UniqueViolation:
+            raise HTTPException(status_code=409, detail="Já existe uma identidade com este e-mail ou identificador.") from None
+        auditar(con, request, sessao, "identidade.criada", "identidade", linha["id"],
+                {"tipo": dados.tipo, "nome": dados.nome, "perfil": dados.perfil, "dono_id": str(dados.dono_id) if dados.dono_id else None})
+    return linha
+
+
+@rotas.post("/api/identidades/{identidade_id}/estado")
+def mudar_estado(identidade_id: UUID, dados: NovoEstado, request: Request, sessao=Depends(exige(permissoes.GERIR_IDENTIDADES))):
+    """Suspender ou desligar tira todos os acessos na hora. Os agentes de IA de quem sai param junto:
+    agem em nome de alguém, e esse alguém não responde mais por eles."""
+    if identidade_id == sessao["identidade_id"]:
+        raise HTTPException(status_code=422, detail="Peça a outra pessoa administradora para mudar o seu estado.")
+    with da_organizacao(request, sessao) as con:
+        alvo = con.execute("SELECT id, tipo, estado FROM identidades WHERE id = %s FOR UPDATE", (identidade_id,)).fetchone()
+        if not alvo:
+            raise HTTPException(status_code=404)
+        if alvo["estado"] == "desligada":
+            raise HTTPException(status_code=409, detail="Identidade desligada não volta. Crie outra, se for o caso.")
+        con.execute("UPDATE identidades SET estado = %s, atualizada_em = now() WHERE id = %s", (dados.estado, identidade_id))
+        afetadas = [identidade_id]
+        if dados.estado != "ativa" and alvo["tipo"] == "pessoa":
+            agentes = con.execute(
+                "UPDATE identidades SET estado = 'suspensa', atualizada_em = now() WHERE dono_id = %s AND tipo = 'agente' AND estado = 'ativa' RETURNING id",
+                (identidade_id,)).fetchall()
+            afetadas += [a["id"] for a in agentes]
+        retiradas = 0
+        if dados.estado != "ativa":
+            vigentes = con.execute("SELECT id FROM concessoes WHERE identidade_id = ANY(%s) AND revogada_em IS NULL FOR UPDATE",
+                                   (afetadas,)).fetchall()
+            retiradas = acessos.revogar(con, request, sessao, [c["id"] for c in vigentes], f"identidade {dados.estado}: {dados.motivo}")
+        auditar(con, request, sessao, "identidade.estado", "identidade", identidade_id,
+                {"de": alvo["estado"], "para": dados.estado, "motivo": dados.motivo, "acessos_retirados": retiradas,
+                 "agentes_suspensos": len(afetadas) - 1})
+    return {"acessos_retirados": retiradas, "agentes_suspensos": len(afetadas) - 1}
+
+
+# ------------------------------------------------------------------ recursos e direitos
+
+class NovoRecurso(BaseModel):
+    tipo: Literal["aplicacao", "servidor", "banco", "nuvem", "rede"]
+    nome: str = Field(min_length=1, max_length=200)
+
+
+class NovoDireito(BaseModel):
+    nome: str = Field(min_length=1, max_length=120)
+    privilegiado: bool = False
+    exige_aprovacao: bool = True
+    horas_maximas: int | None = Field(default=None, ge=1, le=9600)
+
+
+@rotas.get("/api/recursos")
+def listar_recursos(request: Request, sessao=Depends(exige(permissoes.VER_CATALOGO))):
+    with da_organizacao(request, sessao) as con:
+        recursos = con.execute("SELECT id, tipo, nome, criado_em FROM recursos ORDER BY nome").fetchall()
+        direitos = con.execute(
+            """SELECT d.id, d.recurso_id, d.nome, d.privilegiado, d.exige_aprovacao,
+                      (extract(epoch FROM d.duracao_maxima) / 3600)::int AS horas_maximas,
+                      (SELECT count(*) FROM concessoes c WHERE c.direito_id = d.id AND c.revogada_em IS NULL) AS vigentes
+                 FROM direitos d ORDER BY d.nome""").fetchall()
+    por_recurso = {}
+    for d in direitos:
+        por_recurso.setdefault(d["recurso_id"], []).append(d)
+    return [{**r, "direitos": por_recurso.get(r["id"], [])} for r in recursos]
+
+
+@rotas.post("/api/recursos", status_code=201)
+def criar_recurso(dados: NovoRecurso, request: Request, sessao=Depends(exige(permissoes.GERIR_CATALOGO))):
+    with da_organizacao(request, sessao) as con:
+        try:
+            with con.transaction():
+                linha = con.execute("INSERT INTO recursos (organizacao_id, tipo, nome) VALUES (%s, %s, %s) RETURNING id",
+                                    (sessao["organizacao_id"], dados.tipo, dados.nome.strip())).fetchone()
+        except psycopg.errors.UniqueViolation:
+            raise HTTPException(status_code=409, detail="Já existe um recurso com este nome.") from None
+        auditar(con, request, sessao, "recurso.criado", "recurso", linha["id"], {"tipo": dados.tipo, "nome": dados.nome})
+    return linha
+
+
+@rotas.post("/api/recursos/{recurso_id}/direitos", status_code=201)
+def criar_direito(recurso_id: UUID, dados: NovoDireito, request: Request, sessao=Depends(exige(permissoes.GERIR_CATALOGO))):
+    if dados.privilegiado and (not dados.exige_aprovacao or not dados.horas_maximas or dados.horas_maximas > 12):
+        raise HTTPException(status_code=422, detail="Acesso privilegiado sempre passa por aprovação e dura no máximo 12 horas.")
+    with da_organizacao(request, sessao) as con:
+        if not con.execute("SELECT 1 FROM recursos WHERE id = %s", (recurso_id,)).fetchone():
+            raise HTTPException(status_code=404)
+        try:
+            with con.transaction():
+                linha = con.execute(
+                    """INSERT INTO direitos (organizacao_id, recurso_id, nome, privilegiado, exige_aprovacao, duracao_maxima)
+                       VALUES (%s, %s, %s, %s, %s, %s) RETURNING id""",
+                    (sessao["organizacao_id"], recurso_id, dados.nome.strip(), dados.privilegiado, dados.exige_aprovacao,
+                     timedelta(hours=dados.horas_maximas) if dados.horas_maximas else None)).fetchone()
+        except psycopg.errors.UniqueViolation:
+            raise HTTPException(status_code=409, detail="Este recurso já tem um direito com este nome.") from None
+        auditar(con, request, sessao, "direito.criado", "direito", linha["id"],
+                {"recurso_id": str(recurso_id), "nome": dados.nome, "privilegiado": dados.privilegiado,
+                 "exige_aprovacao": dados.exige_aprovacao, "horas_maximas": dados.horas_maximas})
+    return linha
