@@ -95,4 +95,6 @@ for _ in $(seq 1 90); do
     && docker exec den-lab-mysql mysqladmin ping -h 127.0.0.1 -u den_dba -p"$SENHA_MY" --silent >/dev/null 2>&1 && break
   sleep 2
 done
+# A descoberta de contas no MySQL precisa ler mysql.user, e é a conta do Den que entra.
+docker exec den-lab-mysql mysql -uroot -p"$RAIZ_MY" -e "GRANT SELECT ON mysql.user TO 'den_dba'@'%'" >/dev/null 2>&1
 echo "Laboratório: SSH em 2242, PostgreSQL em 5462, MySQL em 3316, RDP em 23389 e Kubernetes em 16443, todos em 127.0.0.1. Senhas em $DESTINO/laboratorio.txt"

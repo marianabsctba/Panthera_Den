@@ -28,6 +28,7 @@ O Den guarda quem existe em cada organização, o que cada um pode pedir, quem a
 - Rotação automática dessa senha: depois de cada uso (quando a janela de acesso fecha), a cada tantos dias e quando alguém pede. O Den troca no servidor, confere entrando com a nova e só então grava no cofre; se cair no meio, ninguém fica trancado do lado de fora.
 - Bancos PostgreSQL e MySQL atrás do bastion, do mesmo jeito: a senha do banco fica no cofre, é trocada pelo Den com a própria conta (sem administrador do banco) e cada consulta fica gravada. No PostgreSQL a pessoa aprova a entrada na console; no MySQL, e em ferramentas gráficas, ela gera em **Meus servidores** um bilhete de uso curto, que cai junto com o acesso.
 - Área de trabalho remota (RDP) e clusters Kubernetes atrás do bastion. No RDP, a pessoa baixa na console um arquivo `.rdp` com um bilhete de uso curto, e o bastion entra no Windows com a senha do cofre. No Kubernetes, ela baixa um kubeconfig com um certificado só dela, que deixa de valer quando o acesso cai; o token da conta de serviço fica no cofre. A tela do RDP e cada chamada à API do cluster ficam gravadas e tocam na console.
+- Descoberta de contas privilegiadas: uma vez por dia, e na hora quando alguém pede, o Den entra nos servidores Linux, bancos e clusters que conhece, só para ler, e lista as contas de lá: quem tem uid 0 ou está no sudo/wheel, superusuário do PostgreSQL, administração do MySQL, cluster-admin no Kubernetes. A conta privilegiada fora do cofre aparece na tela **Contas descobertas** e no panorama, para trazer ao cofre (vira recurso do catálogo) ou ignorar com motivo. Conta que some do destino fica marcada.
 - Gravações arquivadas no Den para sempre, com o resumo na trilha de auditoria: o bastion apaga as dele, o Den não.
 - O acesso aprovado vira um papel com validade no bastion, que corta sozinho no vencimento.
 - SSH só abre depois de a pessoa aprovar no navegador, já logada com autenticador. A aprovação é na tela **Meus servidores** do Den, com o código de segurança que o terminal mostra; o bastion não tem tela própria para quem usa.
@@ -102,7 +103,7 @@ sudo bash infra/subir.sh --email pessoa@exemplo.test
 sudo bash infra/laboratorio.sh
 sudo bash testes/rodar.sh testes/fase0/testar_base.py testes/fase1/testar_acesso_privilegiado.py testes/fase1/testar_sessao_gravada.py \
   testes/fase1/testar_rotacao.py testes/fase1/testar_bancos.py \
-  testes/fase1/testar_rdp_kubernetes.py testes/fase2/testar_governanca.py
+  testes/fase1/testar_rdp_kubernetes.py testes/fase1/testar_descoberta.py testes/fase2/testar_governanca.py
 ```
 
 O `infra/laboratorio.sh` sobe um servidor SSH de laboratório em `127.0.0.1:2242`, já conhecido pelo bastion, bancos PostgreSQL (`5462`) e MySQL (`3316`), uma área de trabalho Linux por RDP (`23389`) e um cluster k3s (`16443`), para experimentar o acesso privilegiado sem mexer em nada de verdade. O teste do RDP usa o cliente FreeRDP numa tela virtual (`apt install freerdp3-x11 xvfb`).
@@ -110,7 +111,7 @@ O `infra/laboratorio.sh` sobe um servidor SSH de laboratório em `127.0.0.1:2242
 | Pasta | O que cobre |
 |---|---|
 | `testes/fase0` | entrada pelo provedor, isolamento, perfis, pedidos, motor de autorização, vencimento, desligamento e auditoria |
-| `testes/fase1` | contas no provedor, autenticador obrigatório, chaves de API, acesso privilegiado pelo bastion, senhas no cofre e a rotação delas, bancos PostgreSQL e MySQL, área de trabalho remota e Kubernetes pelo bastion, e uma sessão SSH de verdade, do pedido à gravação arquivada |
+| `testes/fase1` | contas no provedor, autenticador obrigatório, chaves de API, acesso privilegiado pelo bastion, senhas no cofre e a rotação delas, bancos PostgreSQL e MySQL, área de trabalho remota e Kubernetes pelo bastion, a descoberta de contas privilegiadas, e uma sessão SSH de verdade, do pedido à gravação arquivada |
 | `testes/fase2` | papéis, entrada e mudança de área, segregação de funções e revisões de acesso |
 
 A console fica em `web/`. Para mexer nela com recarga automática:

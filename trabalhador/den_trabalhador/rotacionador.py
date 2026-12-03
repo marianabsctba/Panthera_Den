@@ -62,7 +62,7 @@ def _auditar(con, item, acao, dados):
 def _explicar(erro):
     """O motivo da falha como a pessoa da console entende, com o que fazer."""
     if isinstance(erro, paramiko.AuthenticationException) or troca_banco.senha_recusada(erro):
-        return "a senha do cofre não abre o servidor: grave a senha certa e peça a troca de novo"
+        return "a senha do cofre não abre o servidor: grave a senha certa no cofre"
     if isinstance(erro, troca.ServidorDesconhecido):
         return "a chave do servidor mudou ou não é a que o bastion conhece: confira o servidor antes de trocar"
     if isinstance(erro, (TimeoutError, OSError, paramiko.SSHException, troca_banco.psycopg.OperationalError,

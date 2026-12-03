@@ -38,7 +38,9 @@ def panorama(request: Request, sessao=Depends(exige(permissoes.VER_CATALOGO))):
               (SELECT count(*) FROM saida WHERE concluida_em IS NULL AND criada_em < now() - interval '1 minute') AS entregas_atrasadas,
               (SELECT count(DISTINCT recurso_id) FROM rotacoes x WHERE x.estado = 'falhou'
                  AND NOT EXISTS (SELECT 1 FROM rotacoes y WHERE y.recurso_id = x.recurso_id AND y.pedida_em > x.pedida_em AND y.estado = 'feita'))
-                AS senhas_sem_troca
+                AS senhas_sem_troca,
+              (SELECT count(*) FROM contas_descobertas WHERE privilegiada AND situacao = 'nova' AND sumiu_em IS NULL)
+                AS privilegiadas_fora_do_cofre
         """).fetchone()
     return {"identidades": identidades, **numeros}
 

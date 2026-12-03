@@ -34,6 +34,11 @@ class Cofre:
         """O login do rotacionador: o único que lê a senha atual e grava a nova."""
         return cls(valores["DEN_COFRE_ENDERECO"], valores["DEN_COFRE_ROTACAO_PAPEL"], valores["DEN_COFRE_ROTACAO_SEGREDO"])
 
+    @classmethod
+    def da_descoberta(cls, valores):
+        """O login do descobridor: só lê, para entrar nos destinos e listar as contas de lá."""
+        return cls(valores["DEN_COFRE_ENDERECO"], valores["DEN_COFRE_DESCOBERTA_PAPEL"], valores["DEN_COFRE_DESCOBERTA_SEGREDO"])
+
     def _cabecalho(self):
         if not self._token or time.monotonic() > self._vence:
             r = self.http.post("/auth/approle/login", json={"role_id": self.papel, "secret_id": self.segredo})
