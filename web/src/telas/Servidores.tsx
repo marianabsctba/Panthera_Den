@@ -7,7 +7,15 @@ import { Cabecalho, Carregando, Painel, Privilegiado, SegredoUmaVez, Tabela } fr
 import { PROTOCOLOS, comandoDeEntrada, falta, quando } from "../formato";
 
 interface Servidor { recurso_id: string; nome: string; alvo_usuario: string; protocolo: string; banco: string | null; direito: string; privilegiado: boolean; expira_em: string | null }
-interface Bilhete { usuario: string; vence_em: string; usos: number; porta: number }
+interface Bilhete { usuario: string; vence_em: string; usos: number; porta: number; arquivo_rdp?: string }
+
+/** Entrega um arquivo gerado agora, sem ele passar por nenhum outro lugar. */
+function baixar(nome: string, conteudo: string, tipo: string) {
+  const url = URL.createObjectURL(new Blob([conteudo], { type: tipo }));
+  const link = Object.assign(document.createElement("a"), { href: url, download: nome });
+  link.click();
+  URL.revokeObjectURL(url);
+}
 interface PedidoDoSsh { id: string; protocol: string; address?: string; started: string; identification_string: string }
 
 // A API do bastion responde no mesmo endereço do Den, pela borda: o navegador fala com ela como fala com a console.
@@ -89,6 +97,7 @@ export function Servidores() {
   const { dados, erro } = useDados<{ email: string; servidores: Servidor[] }>("/api/meus-servidores");
   const [bilhete, setBilhete] = useState<Bilhete | null>(null);
   const [falha, setFalha] = useState<string | null>(null);
+  const [aviso, setAviso] = useState<string | null>(null);
   const comando = (s: Servidor) => comandoDeEntrada(s.protocolo, dados!.email, s.recurso_id, s.banco);
   const pedirBilhete = async (s: Servidor) => {
     setFalha(null);
@@ -97,11 +106,24 @@ export function Servidores() {
       setFalha(await detalhe(r));
       return;
     }
-    setBilhete(await r.json());
+    const novo: Bilhete = await r.json();
+    // RDP: o bilhete já vai dentro do arquivo .rdp, que o cliente de área de trabalho remota abre direto.
+    if (novo.arquivo_rdp) baixar(`den-${s.recurso_id.slice(0, 8)}.rdp`, novo.arquivo_rdp, "application/x-rdp");
+    setBilhete(novo);
+  };
+  const pedirKubeconfig = async (s: Servidor) => {
+    setFalha(null);
+    const r = await enviar(`/api/meus-servidores/${s.recurso_id}/kubeconfig`);
+    if (!r.ok) {
+      setFalha(await detalhe(r));
+      return;
+    }
+    baixar(`den-${s.recurso_id.slice(0, 8)}.yaml`, (await r.json()).kubeconfig, "application/yaml");
+    setAviso("O kubeconfig foi baixado. Ele traz um certificado só seu, que para de valer quando o acesso vencer ou for revogado. Guarde como guardaria uma senha.");
   };
   return (
     <>
-      <Cabecalho titulo="Meus servidores" ajuda="Os servidores e bancos que você pode acessar agora, e as entradas esperando a sua aprovação. A sessão é gravada." />
+      <Cabecalho titulo="Meus servidores" ajuda="Os servidores, bancos e clusters que você pode acessar agora, e as entradas esperando a sua aprovação. A sessão é gravada." />
       <Stack>
         <Painel titulo="Aprovação de entrada">
           <Aprovacoes />
@@ -116,16 +138,21 @@ export function Servidores() {
                 <Group gap="xs" wrap="nowrap">
                   <Code className="mono">{comando(s)}</Code>
                   <CopyButton value={comando(s)}>{({ copied, copy }) => <Button size="xs" miw={80} style={{ flexShrink: 0 }} onClick={copy}>{copied ? "Copiado" : "Copiar"}</Button>}</CopyButton>
-                  {s.protocolo !== "ssh" && <Button size="xs" variant="light" style={{ flexShrink: 0 }} onClick={() => pedirBilhete(s)}>Gerar bilhete</Button>}
+                  {["postgres", "mysql"].includes(s.protocolo) && <Button size="xs" variant="light" style={{ flexShrink: 0 }} onClick={() => pedirBilhete(s)}>Gerar bilhete</Button>}
+                  {s.protocolo === "rdp" && <Button size="xs" variant="light" style={{ flexShrink: 0 }} onClick={() => pedirBilhete(s)}>Baixar .rdp</Button>}
+                  {s.protocolo === "kubernetes" && <Button size="xs" variant="light" style={{ flexShrink: 0 }} onClick={() => pedirKubeconfig(s)}>Baixar kubeconfig</Button>}
                 </Group>
               ) },
             ]} />
           )}
           {falha && <Alert color="red" variant="light" mt="sm" p="xs"><Text size="sm">{falha}</Text></Alert>}
+          {aviso && <Alert color="pink" variant="light" mt="sm" p="xs" withCloseButton onClose={() => setAviso(null)}><Text size="sm">{aviso}</Text></Alert>}
         </Painel>
       </Stack>
       <SegredoUmaVez titulo="Bilhete de entrada" segredo={bilhete?.usuario ?? null} aoFechar={() => setBilhete(null)}
-        explicacao={bilhete ? `Use como usuário no cliente do banco (porta ${bilhete.porta}), sem senha. Vale até ${quando(bilhete.vence_em)} e para ${bilhete.usos} conexões, só para você. Ele aparece uma vez só.` : ""} />
+        explicacao={!bilhete ? "" : bilhete.arquivo_rdp
+          ? `O arquivo .rdp foi baixado com este bilhete dentro: abra-o no cliente de área de trabalho remota. Vale até ${quando(bilhete.vence_em)} e para ${bilhete.usos} conexões, só para você.`
+          : `Use como usuário no cliente do banco (porta ${bilhete.porta}), sem senha. Vale até ${quando(bilhete.vence_em)} e para ${bilhete.usos} conexões, só para você. Ele aparece uma vez só.`} />
     </>
   );
 }

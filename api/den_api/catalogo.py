@@ -16,6 +16,8 @@ rotas = APIRouter()
 log = logging.getLogger("den_api")
 
 DIAS_MAXIMOS_DO_AGENTE = 90
+# Onde o rotacionador sabe trocar a credencial.
+ROTACIONAVEIS = ("ssh", "postgres", "mysql")
 
 
 class NovaIdentidade(BaseModel):
@@ -165,19 +167,20 @@ def mudar_estado(identidade_id: UUID, dados: NovoEstado, request: Request, sessa
 # ------------------------------------------------------------------ recursos e direitos
 
 class NovoRecurso(BaseModel):
-    tipo: Literal["aplicacao", "servidor", "banco", "nuvem", "rede"]
+    tipo: Literal["aplicacao", "servidor", "banco", "cluster", "nuvem", "rede"]
     nome: str = Field(min_length=1, max_length=200)
-    # Servidor ou banco atrás do bastion: onde ele está e com que usuário o bastion entra.
+    # Servidor, banco ou cluster atrás do bastion: onde ele está e com que conta o bastion entra.
     alvo_host: str | None = Field(default=None, max_length=253, pattern=r"^[A-Za-z0-9.:_-]+$")
     alvo_porta: int | None = Field(default=None, ge=1, le=65535)
     alvo_usuario: str | None = Field(default=None, max_length=64, pattern=r"^[A-Za-z0-9._-]+$")
-    # Servidor entra por SSH; banco, por PostgreSQL ou MySQL. Sem escolher, servidor é SSH.
-    alvo_protocolo: Literal["ssh", "postgres", "mysql"] | None = None
+    # Servidor entra por SSH ou RDP; banco, por PostgreSQL ou MySQL; cluster, pela API do Kubernetes.
+    # Sem escolher, servidor é SSH e cluster é Kubernetes.
+    alvo_protocolo: Literal["ssh", "rdp", "postgres", "mysql", "kubernetes"] | None = None
     alvo_banco: str | None = Field(default=None, max_length=63, pattern=r"^[A-Za-z0-9_$-]+$")
-    # O bastion confere o certificado TLS do banco. Desligar só para banco com certificado próprio.
+    # O bastion confere o certificado TLS do banco, do RDP e do cluster. Desligar só para certificado próprio.
     alvo_conferir_certificado: bool = True
     # "chave": o bastion entra com a chave própria. "senha": a senha vai para o cofre e o bastion a busca lá.
-    # Banco é sempre por senha.
+    # Banco, RDP e cluster são sempre pelo cofre (no cluster, o token da conta de serviço).
     alvo_autenticacao: Literal["chave", "senha"] = "chave"
     # Senha no cofre é trocada sozinha: a cada tantos dias (nenhum para não trocar por prazo) e depois de cada uso.
     rotacao_dias: int | None = Field(default=30, ge=1, le=365)
@@ -229,19 +232,23 @@ def criar_recurso(dados: NovoRecurso, request: Request, sessao=Depends(exige(per
         raise HTTPException(status_code=422, detail="Para usar o bastion, informe endereço, porta e usuário do servidor.")
     protocolo = None
     if all(alvo):
-        protocolo = dados.alvo_protocolo or ("ssh" if dados.tipo == "servidor" else None)
-        if dados.tipo == "servidor" and protocolo != "ssh":
-            raise HTTPException(status_code=422, detail="Servidor entra pelo bastion por SSH.")
+        protocolo = dados.alvo_protocolo or {"servidor": "ssh", "cluster": "kubernetes"}.get(dados.tipo)
+        if dados.tipo == "servidor" and protocolo not in ("ssh", "rdp"):
+            raise HTTPException(status_code=422, detail="Servidor entra pelo bastion por SSH ou RDP.")
         if dados.tipo == "banco" and protocolo not in ("postgres", "mysql"):
             raise HTTPException(status_code=422, detail="Escolha se o banco é PostgreSQL ou MySQL.")
-        if dados.tipo not in ("servidor", "banco"):
-            raise HTTPException(status_code=422, detail="Só servidor e banco ficam atrás do bastion.")
-        if dados.tipo == "banco" and dados.alvo_autenticacao != "senha":
-            raise HTTPException(status_code=422, detail="Banco entra com a senha do cofre: o bastion não tem chave para ele.")
+        if dados.tipo == "cluster" and protocolo != "kubernetes":
+            raise HTTPException(status_code=422, detail="Cluster entra pelo bastion pela API do Kubernetes.")
+        if dados.tipo not in ("servidor", "banco", "cluster"):
+            raise HTTPException(status_code=422, detail="Só servidor, banco e cluster ficam atrás do bastion.")
+        if protocolo != "ssh" and dados.alvo_autenticacao != "senha":
+            raise HTTPException(status_code=422, detail="Só o SSH entra com a chave do bastion: aqui a credencial fica no cofre.")
     elif dados.alvo_protocolo or dados.alvo_banco:
         raise HTTPException(status_code=422, detail="Para usar o bastion, informe endereço, porta e usuário.")
     if dados.alvo_autenticacao == "senha" and not all(alvo):
-        raise HTTPException(status_code=422, detail="Senha no cofre só vale para servidor ou banco atrás do bastion.")
+        raise HTTPException(status_code=422, detail="Senha no cofre só vale para o que fica atrás do bastion.")
+    # O Den troca sozinho a senha de servidor SSH e de banco. RDP (Windows) e token de cluster ainda não.
+    rotaciona = protocolo in ROTACIONAVEIS
     with da_organizacao(request, sessao) as con:
         try:
             with con.transaction():
@@ -251,7 +258,7 @@ def criar_recurso(dados: NovoRecurso, request: Request, sessao=Depends(exige(per
                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id""",
                     (sessao["organizacao_id"], dados.tipo, dados.nome.strip(), *alvo, dados.alvo_autenticacao,
                      protocolo, dados.alvo_banco if protocolo in ("postgres", "mysql") else None, dados.alvo_conferir_certificado,
-                     dados.rotacao_dias, dados.rotacionar_apos_uso)).fetchone()
+                     dados.rotacao_dias if rotaciona else None, dados.rotacionar_apos_uso and rotaciona)).fetchone()
         except psycopg.errors.UniqueViolation:
             raise HTTPException(status_code=409, detail="Já existe um recurso com este nome.") from None
         auditar(con, request, sessao, "recurso.criado", "recurso", linha["id"],
@@ -322,11 +329,14 @@ def apagar_credencial(recurso_id: UUID, request: Request, sessao=Depends(exige(p
 # ------------------------------------------------------------------ rotação
 
 def _servidor_com_senha(con, recurso_id):
-    recurso = con.execute("SELECT alvo_autenticacao, credencial_gravada_em FROM recursos WHERE id = %s FOR UPDATE", (recurso_id,)).fetchone()
+    recurso = con.execute("SELECT alvo_autenticacao, alvo_protocolo, credencial_gravada_em FROM recursos WHERE id = %s FOR UPDATE",
+                          (recurso_id,)).fetchone()
     if not recurso:
         raise HTTPException(status_code=404)
     if recurso["alvo_autenticacao"] != "senha":
         raise HTTPException(status_code=422, detail="Este servidor entra por chave: não tem senha para trocar.")
+    if recurso["alvo_protocolo"] not in ROTACIONAVEIS:
+        raise HTTPException(status_code=422, detail="O Den ainda não troca esta credencial sozinho: troque no destino e grave a nova no cofre.")
     return recurso
 
 

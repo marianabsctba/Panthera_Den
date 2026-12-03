@@ -38,7 +38,7 @@ def agendar(con):
                     THEN 'prazo' ELSE 'apos_uso' END,
                'Den: rotação'
           FROM recursos r
-         WHERE r.alvo_autenticacao = 'senha' AND r.credencial_gravada_em IS NOT NULL
+         WHERE r.alvo_autenticacao = 'senha' AND r.credencial_gravada_em IS NOT NULL AND r.alvo_protocolo IN ('ssh', 'postgres', 'mysql')
            AND NOT EXISTS (SELECT 1 FROM rotacoes x WHERE x.recurso_id = r.id AND x.estado = 'pendente')
            AND (
              (r.rotacao_dias IS NOT NULL

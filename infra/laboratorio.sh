@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Servidor SSH e bancos de laboratório, para experimentar o bastion sem mexer em nada de verdade.
+# Servidores, bancos e cluster de laboratório, para experimentar o bastion sem mexer em nada de verdade.
 #
 #   sudo bash infra/laboratorio.sh            sobe (ou refaz) o laboratório
 #   sudo bash infra/laboratorio.sh --parar    remove
@@ -7,8 +7,10 @@
 #   SSH         127.0.0.1:2242   usuário den       aceita a chave do bastion e uma senha
 #   PostgreSQL  127.0.0.1:5462   usuário den_dba   banco loja
 #   MySQL       127.0.0.1:3316   usuário den_dba   banco loja
+#   RDP         127.0.0.1:23389  usuário ubuntu    área de trabalho Linux (xrdp)
+#   Kubernetes  127.0.0.1:16443  conta de serviço kube-system/den-admin (k3s)
 #
-# As senhas ficam em /opt/panthera-den/laboratorio.txt, só para o root. Não use em produção.
+# As senhas e o token ficam em /opt/panthera-den/laboratorio.txt, só para o root. Não use em produção.
 set -euo pipefail
 
 DESTINO="/opt/panthera-den"
@@ -17,22 +19,27 @@ API="https://127.0.0.1:8889/@warpgate/admin/api"
 bastion() { curl -fsSk -H "X-Warpgate-Token: $(valor DEN_BASTION_CHAVE)" -H "Content-Type: application/json" "$@"; }
 
 if [ "${1:-}" = "--parar" ]; then
-  docker rm -f den-laboratorio den-lab-postgres den-lab-mysql >/dev/null 2>&1 || true
+  docker rm -f den-laboratorio den-lab-postgres den-lab-mysql den-lab-rdp den-lab-k3s >/dev/null 2>&1 || true
   exit 0
 fi
 
 CHAVE="$(bastion "$API/ssh/own-keys" | python3.12 -c 'import json,sys; print(next(k["public_key"] for k in json.load(sys.stdin) if "ed25519" in k["public_key"]))')"
 sorteio() { head -c 512 /dev/urandom | tr -dc 'A-Za-z0-9' | cut -c1-20; }
-SENHA="$(sorteio)"; SENHA_PG="$(sorteio)"; SENHA_MY="$(sorteio)"; RAIZ_MY="$(sorteio)"
+SENHA="$(sorteio)"; SENHA_PG="$(sorteio)"; SENHA_MY="$(sorteio)"; RAIZ_MY="$(sorteio)"; SENHA_RDP="$(sorteio)"
 
 docker rm -f den-laboratorio >/dev/null 2>&1 || true
 docker run -d --name den-laboratorio --restart unless-stopped -p 127.0.0.1:2242:2222 \
   -e PUID=1000 -e PGID=1000 -e USER_NAME=den -e PUBLIC_KEY="$CHAVE" -e PASSWORD_ACCESS=true -e USER_PASSWORD="$SENHA" \
   lscr.io/linuxserver/openssh-server:latest >/dev/null
 
-docker rm -f den-lab-postgres den-lab-mysql >/dev/null 2>&1 || true
-docker run -d --name den-lab-postgres --restart unless-stopped -p 127.0.0.1:5462:5432   -e POSTGRES_USER=den_dba -e POSTGRES_PASSWORD="$SENHA_PG" -e POSTGRES_DB=loja postgres:18-alpine >/dev/null
-docker run -d --name den-lab-mysql --restart unless-stopped -p 127.0.0.1:3316:3306   -e MYSQL_ROOT_PASSWORD="$RAIZ_MY" -e MYSQL_USER=den_dba -e MYSQL_PASSWORD="$SENHA_MY" -e MYSQL_DATABASE=loja mysql:8.4 >/dev/null
+docker rm -f den-lab-postgres den-lab-mysql den-lab-rdp den-lab-k3s >/dev/null 2>&1 || true
+docker run -d --name den-lab-postgres --restart unless-stopped -p 127.0.0.1:5462:5432 \
+  -e POSTGRES_USER=den_dba -e POSTGRES_PASSWORD="$SENHA_PG" -e POSTGRES_DB=loja postgres:18-alpine >/dev/null
+docker run -d --name den-lab-mysql --restart unless-stopped -p 127.0.0.1:3316:3306 \
+  -e MYSQL_ROOT_PASSWORD="$RAIZ_MY" -e MYSQL_USER=den_dba -e MYSQL_PASSWORD="$SENHA_MY" -e MYSQL_DATABASE=loja mysql:8.4 >/dev/null
+docker run -d --name den-lab-rdp --restart unless-stopped -p 127.0.0.1:23389:3389 --shm-size 1g scottyhardy/docker-remote-desktop:latest >/dev/null
+docker run -d --name den-lab-k3s --restart unless-stopped --privileged -p 127.0.0.1:16443:6443 \
+  rancher/k3s:v1.33.5-k3s1 server --tls-san 127.0.0.1 --disable traefik --disable metrics-server >/dev/null
 
 # O bastion confere a chave de cada servidor. A do laboratório já entra conhecida, para ninguém ser perguntado.
 for _ in $(seq 1 60); do
@@ -49,6 +56,20 @@ for k in json.load(sys.stdin):
         print(k["id"])' | while read -r antigo; do bastion -X DELETE "$API/ssh/known-hosts/$antigo" >/dev/null; done
 bastion -X POST "$API/ssh/known-hosts" -d "{\"host\": \"127.0.0.1\", \"port\": 2242, \"key_type\": \"$TIPO\", \"key_base64\": \"$CHAVE_DO_HOST\"}" >/dev/null
 
+# A área de trabalho troca a senha padrão da imagem; o cluster ganha uma conta de serviço administradora.
+for _ in $(seq 1 30); do docker exec den-lab-rdp sh -c "echo 'ubuntu:$SENHA_RDP' | chpasswd" 2>/dev/null && break; sleep 2; done
+TOKEN_K8S=""
+for _ in $(seq 1 90); do
+  if docker exec den-lab-k3s kubectl get --raw /readyz >/dev/null 2>&1; then
+    docker exec den-lab-k3s kubectl -n kube-system create serviceaccount den-admin >/dev/null 2>&1 || true
+    docker exec den-lab-k3s kubectl create clusterrolebinding den-admin --clusterrole=cluster-admin --serviceaccount=kube-system:den-admin >/dev/null 2>&1 || true
+    TOKEN_K8S="$(docker exec den-lab-k3s kubectl -n kube-system create token den-admin --duration=8760h 2>/dev/null || true)"
+    [ -n "$TOKEN_K8S" ] && break
+  fi
+  sleep 2
+done
+[ -n "$TOKEN_K8S" ] || { echo "O cluster de laboratório não respondeu. Veja: docker logs den-lab-k3s" >&2; exit 1; }
+
 (umask 077; cat >"$DESTINO/laboratorio.txt" <<TXT
 Servidor de laboratório do Panthera Den
 Endereço: 127.0.0.1   Porta: 2242   Usuário: den
@@ -59,12 +80,19 @@ Senha do PostgreSQL: $SENHA_PG
 
 MySQL: 127.0.0.1   Porta: 3316   Usuário: den_dba   Banco: loja
 Senha do MySQL: $SENHA_MY
+
+RDP: 127.0.0.1   Porta: 23389   Usuário: ubuntu
+Senha do RDP: $SENHA_RDP
+
+Kubernetes: 127.0.0.1   Porta: 16443   Conta de serviço: den-admin
+Token do Kubernetes: $TOKEN_K8S
 TXT
 )
 
 # Os bancos demoram um pouco para aceitar conexão na primeira vez.
 for _ in $(seq 1 90); do
-  docker exec den-lab-postgres pg_isready -q -U den_dba 2>/dev/null     && docker exec den-lab-mysql mysqladmin ping -h 127.0.0.1 -u den_dba -p"$SENHA_MY" --silent >/dev/null 2>&1 && break
+  docker exec den-lab-postgres pg_isready -q -U den_dba 2>/dev/null \
+    && docker exec den-lab-mysql mysqladmin ping -h 127.0.0.1 -u den_dba -p"$SENHA_MY" --silent >/dev/null 2>&1 && break
   sleep 2
 done
-echo "Laboratório: SSH em 127.0.0.1:2242, PostgreSQL em 5462, MySQL em 3316. Senhas em $DESTINO/laboratorio.txt"
+echo "Laboratório: SSH em 2242, PostgreSQL em 5462, MySQL em 3316, RDP em 23389 e Kubernetes em 16443, todos em 127.0.0.1. Senhas em $DESTINO/laboratorio.txt"

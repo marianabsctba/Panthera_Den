@@ -19,16 +19,19 @@ export function falta(valor: string | null | undefined) {
 export const TIPOS: Record<string, string> = { pessoa: "Pessoa", maquina: "Máquina", agente: "Agente de IA" };
 export const PERFIS: Record<string, string> = { administrador: "Administração", aprovador: "Aprovação", auditor: "Auditoria", membro: "Membro" };
 export const ESTADOS: Record<string, string> = { ativa: "Ativa", suspensa: "Suspensa", desligada: "Desligada" };
-export const TIPOS_DE_RECURSO: Record<string, string> = { aplicacao: "Aplicação", servidor: "Servidor", banco: "Banco de dados", nuvem: "Nuvem", rede: "Rede" };
+export const TIPOS_DE_RECURSO: Record<string, string> = { aplicacao: "Aplicação", servidor: "Servidor", banco: "Banco de dados", cluster: "Cluster Kubernetes", nuvem: "Nuvem", rede: "Rede" };
 
-export const PROTOCOLOS: Record<string, string> = { ssh: "SSH", postgres: "PostgreSQL", mysql: "MySQL" };
-const PORTAS_DO_BASTION: Record<string, number> = { ssh: 2232, postgres: 55432, mysql: 33306 };
+export const PROTOCOLOS: Record<string, string> = { ssh: "SSH", rdp: "Área de trabalho remota", postgres: "PostgreSQL", mysql: "MySQL", kubernetes: "Kubernetes" };
+const PORTAS_DO_BASTION: Record<string, number> = { ssh: 2232, rdp: 13389, postgres: 55432, mysql: 33306, kubernetes: 6443 };
 
-/** O comando para entrar pelo bastion. No SSH e no PostgreSQL a pessoa aprova a entrada na console; o MySQL entra por bilhete. */
+/** O comando para entrar pelo bastion. No SSH e no PostgreSQL a pessoa aprova a entrada na console; o MySQL e o RDP
+ * entram por bilhete, e o kubectl pelo kubeconfig que a console entrega. */
 export function comandoDeEntrada(protocolo: string | null, email: string, recursoId: string, banco?: string | null) {
   const host = window.location.hostname;
   const alvo = `${email}#den-${recursoId}`;
   if (protocolo === "postgres") return `psql "host=${host} port=${PORTAS_DO_BASTION.postgres} user=${alvo} dbname=${banco || "postgres"} sslmode=require"`;
   if (protocolo === "mysql") return `mysql -h ${host} -P ${PORTAS_DO_BASTION.mysql} --ssl-mode=REQUIRED -u <bilhete>${banco ? ` ${banco}` : ""}`;
+  if (protocolo === "rdp") return `mstsc den-${recursoId.slice(0, 8)}.rdp   (arquivo com o bilhete, porta ${PORTAS_DO_BASTION.rdp})`;
+  if (protocolo === "kubernetes") return `kubectl --kubeconfig den-${recursoId.slice(0, 8)}.yaml get pods`;
   return `ssh -p ${PORTAS_DO_BASTION.ssh} "${email}:den-${recursoId}"@${host}`;
 }

@@ -4,7 +4,8 @@
 
 O bastion apaga as gravações dele depois de um prazo. O Den guarda a sua cópia para sempre: compactada, sem
 UPDATE nem DELETE no banco, e com o resumo SHA-256 na trilha de auditoria da organização, que é encadeada.
-Sessão de terminal vira asciicast; sessão de banco, a lista das consultas que a pessoa fez.
+Sessão de terminal vira asciicast; de banco, a lista das consultas; de área de trabalho, os quadros da tela;
+de cluster, as chamadas à API.
 Gravação que ainda não fechou espera a próxima volta. Roda em várias cópias sem arquivar duas vezes.
 """
 
@@ -38,13 +39,10 @@ def uma_volta(banco, portao):
         recurso = next((recursos[n] for n in nomes if n in recursos), None)
         if not recurso:
             continue
-        if sessao.get("protocol") in ("PostgreSQL", "MySQL"):
-            formato, cast = "consultas-v1", portao.consultas_da_sessao(sessao["id"], sessao["started"]).encode()
-        else:
-            terminais = [g for g in portao.gravacoes(sessao["id"]) if g["kind"] == "Terminal"]
-            if not terminais:
-                continue
-            formato, cast = "asciicast-v2", portao.gravacao_em_asciicast(terminais[0]["id"]).encode()
+        gravacao = portao.gravacao_da_sessao(sessao)
+        if not gravacao:
+            continue
+        formato, cast = gravacao
         resumo = hashlib.sha256(cast).hexdigest()
         with banco.connection() as con, con.transaction():
             linha = con.execute(

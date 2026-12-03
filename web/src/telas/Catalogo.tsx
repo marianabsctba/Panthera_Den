@@ -11,6 +11,11 @@ export interface Recurso { id: string; tipo: string; nome: string; criado_em: st
   credencial_trocada_em: string | null; rotacao_dias: number | null; rotacionar_apos_uso: boolean; ultima_troca: string | null; erro_da_ultima_troca: string | null;
   direitos: Direito[] }
 
+// O que pode ficar atrás do bastion, por tipo de recurso, e a porta de costume de cada protocolo.
+const PROTOCOLOS_DO_TIPO: Record<string, string[]> = { servidor: ["ssh", "rdp"], banco: ["postgres", "mysql"], cluster: ["kubernetes"] };
+const PORTA_PADRAO: Record<string, number> = { ssh: 22, rdp: 3389, postgres: 5432, mysql: 3306, kubernetes: 6443 };
+const ROTACIONAVEIS = ["ssh", "postgres", "mysql"];
+
 function NovoRecurso({ aberto, aoFechar, aoCriar }: { aberto: boolean; aoFechar: () => void; aoCriar: () => void }) {
   const [tipo, setTipo] = useState("aplicacao");
   const [nome, setNome] = useState("");
@@ -19,27 +24,29 @@ function NovoRecurso({ aberto, aoFechar, aoCriar }: { aberto: boolean; aoFechar:
   const [porta, setPorta] = useState<number | string>(22);
   const [usuario, setUsuario] = useState("");
   const [autenticacao, setAutenticacao] = useState("chave");
-  const [protocolo, setProtocolo] = useState("postgres");
+  const [protocolo, setProtocolo] = useState("ssh");
   const [nomeDoBanco, setNomeDoBanco] = useState("");
   const [conferir, setConferir] = useState(true);
   const [diasDeRotacao, setDiasDeRotacao] = useState<number | string>(30);
   const [erro, setErro] = useState<string | null>(null);
-  const comBastion = (tipo === "servidor" || tipo === "banco") && bastion;
-  const mudarTipo = (v: string) => {
-    setTipo(v);
-    setPorta(v === "banco" ? (protocolo === "mysql" ? 3306 : 5432) : 22);
-  };
+  const protocolos = PROTOCOLOS_DO_TIPO[tipo] ?? [];
+  const comBastion = protocolos.length > 0 && bastion;
+  // Só o SSH entra com a chave do bastion; o resto sempre com a credencial do cofre.
+  const pelaChave = protocolo === "ssh" && autenticacao === "chave";
   const mudarProtocolo = (v: string) => {
     setProtocolo(v);
-    setPorta(v === "mysql" ? 3306 : 5432);
+    setPorta(PORTA_PADRAO[v]);
+  };
+  const mudarTipo = (v: string) => {
+    setTipo(v);
+    mudarProtocolo(PROTOCOLOS_DO_TIPO[v]?.[0] ?? "ssh");
   };
   const criar = async () => {
     setErro(null);
-    const ehBanco = tipo === "banco";
     const alvo = comBastion
-      ? { alvo_host: host.trim(), alvo_porta: Number(porta), alvo_usuario: usuario.trim(), alvo_autenticacao: ehBanco ? "senha" : autenticacao,
-          alvo_protocolo: ehBanco ? protocolo : "ssh", alvo_banco: ehBanco && nomeDoBanco.trim() ? nomeDoBanco.trim() : null, alvo_conferir_certificado: !ehBanco || conferir,
-          rotacao_dias: Number(diasDeRotacao) || null } : {};
+      ? { alvo_host: host.trim(), alvo_porta: Number(porta), alvo_usuario: usuario.trim(), alvo_autenticacao: pelaChave ? "chave" : "senha",
+          alvo_protocolo: protocolo, alvo_banco: tipo === "banco" && nomeDoBanco.trim() ? nomeDoBanco.trim() : null,
+          alvo_conferir_certificado: protocolo === "ssh" || conferir, rotacao_dias: Number(diasDeRotacao) || null } : {};
     const r = await enviar("/api/recursos", { tipo, nome, ...alvo });
     if (!r.ok) {
       setErro(await detalhe(r));
@@ -48,38 +55,39 @@ function NovoRecurso({ aberto, aoFechar, aoCriar }: { aberto: boolean; aoFechar:
     setNome("");
     aoCriar();
   };
+  const descricao: Record<string, string> = {
+    servidor: "SSH ou área de trabalho remota, com a sessão gravada, liberado só pelo tempo aprovado",
+    banco: "Cada consulta gravada, com a senha no cofre, liberado só pelo tempo aprovado",
+    cluster: "kubectl com certificado só da pessoa, cada chamada à API gravada, liberado só pelo tempo aprovado",
+  };
+  const credencial: Record<string, string> = {
+    rdp: "A senha do Windows fica no cofre e o bastion entra com ela: quem acessa não a conhece. A troca automática dela ainda não é feita pelo Den.",
+    kubernetes: "O token da conta de serviço fica no cofre e o bastion fala com o cluster usando ele. Cada pessoa recebe um certificado próprio, revogado quando o acesso cai.",
+    postgres: "A senha do banco fica no cofre e o bastion a busca na hora de entrar. Ninguém a vê de volta, e o Den a troca sozinho, com a própria conta, sem precisar de administrador.",
+  };
   return (
     <Modal opened={aberto} onClose={aoFechar} title="Novo recurso">
       <Stack>
         <Select label="Tipo" value={tipo} onChange={(v) => mudarTipo(v ?? "aplicacao")} allowDeselect={false} data={Object.entries(TIPOS_DE_RECURSO).map(([value, label]) => ({ value, label }))} />
-        <TextInput label="Nome" placeholder="ERP, banco de vendas, conta da nuvem" value={nome} onChange={(e) => setNome(e.currentTarget.value)} required />
-        {(tipo === "servidor" || tipo === "banco") && (
+        <TextInput label="Nome" placeholder="ERP, banco de vendas, cluster de produção" value={nome} onChange={(e) => setNome(e.currentTarget.value)} required />
+        {protocolos.length > 0 && (
           <>
-            <Switch label="Acesso pelo bastion" checked={bastion} onChange={(e) => setBastion(e.currentTarget.checked)}
-              description={tipo === "banco" ? "Cada consulta gravada, com a senha no cofre, liberado só pelo tempo aprovado" : "SSH com sessão gravada, liberado só pelo tempo aprovado"} />
+            <Switch label="Acesso pelo bastion" checked={bastion} onChange={(e) => setBastion(e.currentTarget.checked)} description={descricao[tipo]} />
+            {bastion && protocolos.length > 1 && (
+              <SegmentedControl value={protocolo} onChange={mudarProtocolo} data={protocolos.map((p) => ({ value: p, label: PROTOCOLOS[p] }))} />
+            )}
             {bastion && tipo === "banco" && (
-              <Group grow align="flex-end">
-                <SegmentedControl value={protocolo} onChange={mudarProtocolo} data={[{ value: "postgres", label: "PostgreSQL" }, { value: "mysql", label: "MySQL" }]} />
-                <TextInput label="Banco" placeholder="vendas" value={nomeDoBanco} onChange={(e) => setNomeDoBanco(e.currentTarget.value)} />
-              </Group>
+              <TextInput label="Banco" placeholder="vendas" value={nomeDoBanco} onChange={(e) => setNomeDoBanco(e.currentTarget.value)} />
             )}
             {bastion && (
               <Group grow align="flex-start">
-                <TextInput label="Endereço" placeholder="10.0.0.12" value={host} onChange={(e) => setHost(e.currentTarget.value)} required />
+                <TextInput label="Endereço" placeholder={tipo === "cluster" ? "api.cluster.interno" : "10.0.0.12"} value={host} onChange={(e) => setHost(e.currentTarget.value)} required />
                 <NumberInput label="Porta" min={1} max={65535} value={porta} onChange={setPorta} />
-                <TextInput label="Usuário" placeholder={tipo === "banco" ? "dba" : "admin"} value={usuario} onChange={(e) => setUsuario(e.currentTarget.value)} required />
+                <TextInput label={tipo === "cluster" ? "Conta de serviço" : "Usuário"} placeholder={{ banco: "dba", cluster: "den-admin" }[tipo] ?? "admin"}
+                  value={usuario} onChange={(e) => setUsuario(e.currentTarget.value)} required />
               </Group>
             )}
-            {bastion && tipo === "banco" && (
-              <Stack gap={4}>
-                <Text size="xs" c="dimmed">A senha do banco fica no cofre e o bastion a busca na hora de entrar. Ninguém a vê de volta, e o Den a troca sozinho, com a própria conta, sem precisar de administrador.</Text>
-                <NumberInput label="Trocar a senha a cada (dias)" description="Além disso, ela é trocada depois de cada uso." min={1} max={365}
-                  value={diasDeRotacao} onChange={setDiasDeRotacao} />
-                <Switch label="Conferir o certificado do banco" checked={conferir} onChange={(e) => setConferir(e.currentTarget.checked)}
-                  description={conferir ? "O bastion só fala com o banco se o certificado dele for de uma autoridade conhecida." : "Desligado: a conexão é cifrada, mas sem saber se é mesmo o banco. Use só com certificado próprio."} />
-              </Stack>
-            )}
-            {bastion && tipo === "servidor" && (
+            {bastion && protocolo === "ssh" && (
               <Stack gap={4}>
                 <Text size="sm" fw={500}>Como o bastion entra</Text>
                 <SegmentedControl value={autenticacao} onChange={setAutenticacao}
@@ -87,11 +95,16 @@ function NovoRecurso({ aberto, aoFechar, aoCriar }: { aberto: boolean; aoFechar:
                 <Text size="xs" c="dimmed">{autenticacao === "chave"
                   ? "O servidor aceita a chave pública do bastion. Nenhuma senha circula."
                   : "A senha fica no cofre e o bastion a busca na hora de entrar. Ninguém a vê de volta, e o Den a troca sozinho."}</Text>
-                {autenticacao === "senha" && (
-                  <NumberInput label="Trocar a senha a cada (dias)" description="Além disso, ela é trocada depois de cada uso." min={1} max={365}
-                    value={diasDeRotacao} onChange={setDiasDeRotacao} />
-                )}
               </Stack>
+            )}
+            {bastion && protocolo !== "ssh" && <Text size="xs" c="dimmed">{credencial[protocolo] ?? credencial.postgres}</Text>}
+            {bastion && !pelaChave && ROTACIONAVEIS.includes(protocolo) && (
+              <NumberInput label="Trocar a senha a cada (dias)" description="Além disso, ela é trocada depois de cada uso." min={1} max={365}
+                value={diasDeRotacao} onChange={setDiasDeRotacao} />
+            )}
+            {bastion && protocolo !== "ssh" && (
+              <Switch label="Conferir o certificado do destino" checked={conferir} onChange={(e) => setConferir(e.currentTarget.checked)}
+                description={conferir ? "O bastion só fala com o destino se o certificado dele for de uma autoridade conhecida." : "Desligado: a conexão é cifrada, mas sem saber se é mesmo o destino. Use só com certificado próprio."} />
             )}
           </>
         )}
@@ -150,6 +163,7 @@ function SenhaDoServidor({ recurso, gerir, aoGravar, aoMudar }: { recurso: Recur
   const [aviso, setAviso] = useState<string | null>(null);
   const trocas = useDados<Troca[]>(historico ? `/api/recursos/${recurso.id}/rotacoes` : null);
   const ultima = recurso.credencial_trocada_em ?? recurso.credencial_gravada_em;
+  const rotaciona = ROTACIONAVEIS.includes(recurso.alvo_protocolo ?? "ssh");
   const trocarAgora = async () => {
     const r = await enviar(`/api/recursos/${recurso.id}/trocar-senha`);
     setAviso(r.ok ? "Troca na fila: em alguns segundos a senha nova está no cofre." : await detalhe(r));
@@ -172,15 +186,16 @@ function SenhaDoServidor({ recurso, gerir, aoGravar, aoMudar }: { recurso: Recur
     <Stack gap={4} mb="xs">
       <Group gap="xs">
         <Text size="xs" c="dimmed">
-          Senha no cofre, {recurso.credencial_trocada_em ? "trocada" : "gravada"} em <Data valor={ultima} />.{" "}
-          {recurso.rotacao_dias ? `Troca a cada ${recurso.rotacao_dias} dias` : "Sem troca por prazo"}{recurso.rotacionar_apos_uso ? " e depois de cada uso." : "."}
+          {recurso.alvo_protocolo === "kubernetes" ? "Token" : "Senha"} no cofre, {recurso.credencial_trocada_em ? "trocada" : "gravada"} em <Data valor={ultima} />.{" "}
+          {!rotaciona ? "Troca manual: troque no destino e grave a nova aqui."
+            : <>{recurso.rotacao_dias ? `Troca a cada ${recurso.rotacao_dias} dias` : "Sem troca por prazo"}{recurso.rotacionar_apos_uso ? " e depois de cada uso." : "."}</>}
         </Text>
         {recurso.ultima_troca === "falhou" && <Text size="xs" c="red.4">◆ A última troca falhou: {recurso.erro_da_ultima_troca}</Text>}
         {recurso.ultima_troca === "pendente" && <Text size="xs" c="yellow.4">● Troca na fila</Text>}
       </Group>
       <Group gap={4}>
-        {gerir && <Button size="compact-xs" variant="subtle" onClick={trocarAgora}>Trocar agora</Button>}
-        {gerir && <Button size="compact-xs" variant="subtle" color="gray" onClick={() => setRegra(true)}>Regra de troca</Button>}
+        {gerir && rotaciona && <Button size="compact-xs" variant="subtle" onClick={trocarAgora}>Trocar agora</Button>}
+        {gerir && rotaciona && <Button size="compact-xs" variant="subtle" color="gray" onClick={() => setRegra(true)}>Regra de troca</Button>}
         <Button size="compact-xs" variant="subtle" color="gray" onClick={() => setHistorico(true)}>Histórico</Button>
         {gerir && <Button size="compact-xs" variant="subtle" color="gray" onClick={aoGravar}>Gravar outra senha</Button>}
       </Group>
@@ -229,7 +244,7 @@ function SenhaNoCofre({ recurso, aoFechar, aoGravar }: { recurso: Recurso | null
     <Modal opened={!!recurso} onClose={fechar} title={`Senha de ${recurso?.alvo_usuario ?? ""} em ${recurso?.nome ?? ""}`}>
       <Stack>
         <Text size="sm">A senha vai para o cofre. Quem tiver o acesso aprovado entra pelo bastion sem conhecê-la.</Text>
-        <PasswordInput label={recurso?.tipo === "banco" ? "Senha do banco" : "Senha do servidor"} value={senha} onChange={(e) => setSenha(e.currentTarget.value)} autoComplete="new-password" required />
+        <PasswordInput label={{ banco: "Senha do banco", cluster: "Token da conta de serviço" }[recurso?.tipo ?? ""] ?? "Senha do servidor"} value={senha} onChange={(e) => setSenha(e.currentTarget.value)} autoComplete="new-password" required />
         {erro && <Alert color="red" variant="light" p="xs"><Text size="sm">{erro}</Text></Alert>}
         <Group justify="flex-end">
           <Button variant="subtle" color="gray" onClick={fechar}>Cancelar</Button>
@@ -261,7 +276,7 @@ export function Catalogo() {
               {r.alvo_host && (
                 <Text size="xs" c="dimmed" mb="sm">
                   Com o acesso liberado, entre com <Code className="mono">{comandoDeEntrada(r.alvo_protocolo, eu.email, r.id, r.alvo_banco)}</Code>
-                  {r.alvo_protocolo === "mysql" && " (o bilhete sai em Meus servidores)"}
+                  {["mysql", "rdp", "kubernetes"].includes(r.alvo_protocolo ?? "") && " (o que você precisa para entrar sai em Meus servidores)"}
                 </Text>
               )}
               {r.direitos.length === 0 ? <Text size="sm" c="dimmed">Nenhum direito ainda.</Text> : (

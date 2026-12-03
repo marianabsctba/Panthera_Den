@@ -1,12 +1,16 @@
 """O Den para fora: chaves de API, a pergunta "pode?" dos sistemas da organização e as sessões do bastion."""
 
+import base64
 import gzip
 import hashlib
+import os
 import re
 import secrets
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
@@ -16,7 +20,7 @@ from den_api.nucleo import auditar, da_organizacao, exige
 rotas = APIRouter()
 PREFIXO = "den_"
 PORTA_SSH = 2232
-PORTAS = {"ssh": PORTA_SSH, "postgres": 55432, "mysql": 33306}
+PORTAS = {"ssh": PORTA_SSH, "rdp": 13389, "postgres": 55432, "mysql": 33306, "kubernetes": 6443}
 # Bilhete de entrada: o tempo para começar a conexão (a sessão dura o que o acesso durar) e quantas conexões abre.
 MINUTOS_DO_BILHETE = 15
 USOS_DO_BILHETE = 5
@@ -159,17 +163,16 @@ def gravacao_da_sessao(sessao_id: UUID, request: Request, sessao=Depends(exige(p
         recente = next((s for s in _sessoes_da_organizacao(request, sessao) if s["id"] == str(sessao_id)), None)
         if not recente:
             raise HTTPException(status_code=404)
-        if recente["protocolo"] in ("PostgreSQL", "MySQL"):
-            formato, conteudo = "consultas-v1", request.app.state.bastion.consultas_da_sessao(str(sessao_id), recente["inicio"]).encode()
-        else:
-            terminais = [g for g in request.app.state.bastion.gravacoes(sessao_id) if g["kind"] == "Terminal"]
-            if not terminais:
-                raise HTTPException(status_code=404, detail="Esta sessão não tem gravação de terminal.")
-            formato, conteudo = "asciicast-v2", request.app.state.bastion.gravacao_em_asciicast(terminais[0]["id"]).encode()
+        gravacao = request.app.state.bastion.gravacao_da_sessao({"id": recente["id"], "protocol": recente["protocolo"], "started": recente["inicio"]})
+        if not gravacao:
+            raise HTTPException(status_code=404, detail="Esta sessão não tem gravação.")
+        formato, conteudo = gravacao
     with da_organizacao(request, sessao) as con:
         auditar(con, request, sessao, "gravacao.assistida", "sessao_do_bastion", sessao_id, {"do_arquivo": bool(arquivo)})
-    # Sessão de banco não tem tela: a gravação é a lista das consultas, uma por linha.
-    return Response(conteudo, media_type="application/x-asciicast" if formato == "asciicast-v2" else "application/x-ndjson")
+    # Terminal vai em asciicast; o resto (consultas, quadros da tela, chamadas ao cluster) um item por linha, e o
+    # cabeçalho diz qual é, para a console escolher como mostrar.
+    return Response(conteudo, media_type="application/x-asciicast" if formato == "asciicast-v2" else "application/x-ndjson",
+                    headers={"X-Den-Formato": formato})
 
 
 @rotas.post("/api/sessoes/{sessao_id}/encerrar")
@@ -196,9 +199,34 @@ def meus_servidores(request: Request, sessao=Depends(exige(permissoes.VER_CATALO
     return {"email": sessao["email"], "porta_ssh": PORTA_SSH, "portas": PORTAS, "servidores": servidores}
 
 
+def _acesso_vigente(con, sessao, recurso_id):
+    """O acesso que a pessoa tem agora àquele alvo, com o vencimento mais longo (None quando não vence)."""
+    acesso = con.execute(
+        """SELECT r.nome, r.alvo_protocolo, r.alvo_usuario, CASE WHEN bool_or(c.expira_em IS NULL) THEN NULL ELSE max(c.expira_em) END AS expira_em
+             FROM concessoes c JOIN direitos d ON d.id = c.direito_id JOIN recursos r ON r.id = d.recurso_id
+            WHERE c.identidade_id = %s AND r.id = %s AND c.revogada_em IS NULL AND (c.expira_em IS NULL OR c.expira_em > now())
+              AND r.alvo_host IS NOT NULL
+            GROUP BY r.nome, r.alvo_protocolo, r.alvo_usuario""", (sessao["identidade_id"], recurso_id)).fetchone()
+    if not acesso:
+        raise HTTPException(status_code=404, detail="Você não tem acesso liberado a este recurso agora.")
+    return acesso
+
+
+def _arquivo_rdp(host, usuario):
+    """O arquivo .rdp que abre a conexão no cliente de área de trabalho remota com o bilhete já preenchido.
+
+    O bastion autentica pelo bilhete na camada TLS do RDP, então o cliente não tenta a autenticação de rede (NLA).
+    """
+    return "\r\n".join([
+        f"full address:s:{host}:{PORTAS['rdp']}", f"username:s:{usuario}", "prompt for credentials:i:0",
+        "enablecredsspsupport:i:0", "authentication level:i:0", "negotiate security layer:i:1", "screen mode id:i:2", "",
+    ])
+
+
 @rotas.post("/api/meus-servidores/{recurso_id}/bilhete", status_code=201)
 def bilhete_de_entrada(recurso_id: UUID, request: Request, sessao=Depends(exige(permissoes.VER_CATALOGO))):
-    """Um bilhete para entrar num banco pelo bastion, para o cliente que não mostra o aviso de aprovação.
+    """Um bilhete para entrar pelo bastion com o cliente que não mostra o aviso de aprovação (MySQL, RDP e
+    ferramentas gráficas de banco).
 
     Quem pede já entrou na console com o autenticador, e o bilhete é dela: vale por pouco tempo, para poucas
     conexões, só no alvo dela, e cai junto com o acesso. Aparece uma vez só.
@@ -206,15 +234,9 @@ def bilhete_de_entrada(recurso_id: UUID, request: Request, sessao=Depends(exige(
     if not request.app.state.bastion:
         raise HTTPException(status_code=503, detail="O bastion não está configurado nesta instalação.")
     with da_organizacao(request, sessao) as con:
-        acesso = con.execute(
-            """SELECT r.nome, r.alvo_protocolo, CASE WHEN bool_or(c.expira_em IS NULL) THEN NULL ELSE max(c.expira_em) END AS expira_em
-                 FROM concessoes c JOIN direitos d ON d.id = c.direito_id JOIN recursos r ON r.id = d.recurso_id
-                WHERE c.identidade_id = %s AND r.id = %s AND c.revogada_em IS NULL AND (c.expira_em IS NULL OR c.expira_em > now())
-                GROUP BY r.nome, r.alvo_protocolo""", (sessao["identidade_id"], recurso_id)).fetchone()
-        if not acesso:
-            raise HTTPException(status_code=404, detail="Você não tem acesso liberado a este recurso agora.")
-        if acesso["alvo_protocolo"] not in ("postgres", "mysql"):
-            raise HTTPException(status_code=422, detail="Bilhete é para banco. No servidor, entre por SSH e aprove aqui.")
+        acesso = _acesso_vigente(con, sessao, recurso_id)
+        if acesso["alvo_protocolo"] not in ("postgres", "mysql", "rdp"):
+            raise HTTPException(status_code=422, detail="Bilhete é para banco e área de trabalho remota. No SSH, aprove a entrada aqui; no cluster, baixe o kubeconfig.")
         vence = datetime.now(UTC) + timedelta(minutes=MINUTOS_DO_BILHETE)
         if acesso["expira_em"]:
             vence = min(vence, acesso["expira_em"])
@@ -225,4 +247,65 @@ def bilhete_de_entrada(recurso_id: UUID, request: Request, sessao=Depends(exige(
             raise HTTPException(status_code=503, detail="O bastion não emitiu o bilhete. Tente de novo em instantes.") from None
         auditar(con, request, sessao, "bastion.bilhete", "recurso", recurso_id,
                 {"recurso": acesso["nome"], "vence_em": vence.isoformat(), "usos": USOS_DO_BILHETE})
-    return {"usuario": f"ticket-{segredo}", "vence_em": vence, "usos": USOS_DO_BILHETE, "porta": PORTAS[acesso["alvo_protocolo"]]}
+    usuario = f"ticket-{segredo}"
+    resposta = {"usuario": usuario, "vence_em": vence, "usos": USOS_DO_BILHETE, "porta": PORTAS[acesso["alvo_protocolo"]]}
+    if acesso["alvo_protocolo"] == "rdp":
+        resposta["arquivo_rdp"] = _arquivo_rdp(request.url.hostname, usuario)
+    return resposta
+
+
+CERTIFICADO_DO_KUBERNETES = os.getenv("DEN_KUBERNETES_CERTIFICADO", "/opt/panthera-den/bastion-kubernetes.crt")
+
+
+def _kubeconfig(host, alvo, nome, certificado_pem, chave_pem, autoridade_pem):
+    em_base64 = lambda texto: base64.b64encode(texto.encode()).decode()  # noqa: E731
+    contexto = f"den-{nome}"
+    return "\n".join([
+        "apiVersion: v1",
+        "kind: Config",
+        "clusters:",
+        f"- name: {contexto}",
+        "  cluster:",
+        # O nome do alvo no começo do caminho é como o bastion sabe para qual cluster a chamada vai.
+        f"    server: https://{host}:{PORTAS['kubernetes']}/{alvo}",
+        f"    certificate-authority-data: {em_base64(autoridade_pem)}",
+        "users:",
+        f"- name: {contexto}",
+        "  user:",
+        f"    client-certificate-data: {em_base64(certificado_pem)}",
+        f"    client-key-data: {em_base64(chave_pem)}",
+        "contexts:",
+        f"- name: {contexto}",
+        "  context:",
+        f"    cluster: {contexto}",
+        f"    user: {contexto}",
+        f"current-context: {contexto}",
+        "",
+    ])
+
+
+@rotas.post("/api/meus-servidores/{recurso_id}/kubeconfig", status_code=201)
+def kubeconfig(recurso_id: UUID, request: Request, sessao=Depends(exige(permissoes.VER_CATALOGO))):
+    """O kubeconfig para usar o cluster pelo bastion: um certificado só desta pessoa, assinado pelo bastion.
+
+    A chave nasce aqui e vai direto para o arquivo: o Den não a guarda e o bastion nunca a vê. O certificado só
+    abre o cluster enquanto o acesso valer, e é revogado quando o acesso cai. O token do cluster fica no cofre.
+    """
+    if not request.app.state.bastion:
+        raise HTTPException(status_code=503, detail="O bastion não está configurado nesta instalação.")
+    with da_organizacao(request, sessao) as con:
+        acesso = _acesso_vigente(con, sessao, recurso_id)
+        if acesso["alvo_protocolo"] != "kubernetes":
+            raise HTTPException(status_code=422, detail="Kubeconfig é para cluster Kubernetes.")
+        chave = ec.generate_private_key(ec.SECP256R1())
+        publica = chave.public_key().public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo).decode()
+        try:
+            certificado = request.app.state.bastion.emitir_certificado(sessao["email"], recurso_id, publica)
+            autoridade = open(CERTIFICADO_DO_KUBERNETES, encoding="utf-8").read()
+        except Exception:
+            raise HTTPException(status_code=503, detail="O bastion não emitiu o certificado. Tente de novo em instantes.") from None
+        auditar(con, request, sessao, "bastion.kubeconfig", "recurso", recurso_id, {"recurso": acesso["nome"]})
+    privada = chave.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()).decode()
+    nome = re.sub(r"[^a-z0-9-]+", "-", acesso["nome"].lower()).strip("-") or "cluster"
+    return {"nome": nome, "kubeconfig": _kubeconfig(request.url.hostname, f"den-{recurso_id}", nome,
+                                                     certificado.replace("\r\n", "\n"), privada, autoridade)}

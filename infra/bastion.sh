@@ -21,6 +21,15 @@ if [ "$ETAPA" = antes ]; then
   exit 0
 fi
 
+# Certificado da porta do Kubernetes, com o nome do Den: o kubeconfig que a console entrega confia nele, em vez de
+# desligar a conferência. Nasce uma vez; a parte pública fica legível para a API montar o kubeconfig.
+if [ ! -f "$PASTA/kubernetes.key" ]; then
+  (umask 077; openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650 -subj "/CN=Panthera Den Kubernetes" \
+    -addext "subjectAltName=DNS:$DOMINIO,DNS:localhost,IP:127.0.0.1" -keyout "$PASTA/kubernetes.key" -out "$PASTA/kubernetes.crt" 2>/dev/null)
+  chown 1000:1000 "$PASTA/kubernetes.key" "$PASTA/kubernetes.crt"
+fi
+install -m 644 "$PASTA/kubernetes.crt" "$DESTINO/bastion-kubernetes.crt"
+
 # Confiança: as autoridades públicas mais a da borda, que assina o endereço local do provedor.
 RAIZ_DA_BORDA="$(docker exec den-borda cat /data/caddy/pki/authorities/local/root.crt 2>/dev/null || true)"
 { cat /etc/ssl/certs/ca-certificates.crt; printf '%s\n' "$RAIZ_DA_BORDA"; } >"$PASTA/confianca.pem.novo"
@@ -56,9 +65,19 @@ def secao_http(m):
     return s
 texto = re.sub(r"^http:\n(?:  .*\n)+", secao_http, texto, count=1, flags=re.M)
 texto = re.sub(r"^  retention: .*$", "  retention: 30days", texto, count=1, flags=re.M)
-# Bancos atrás do bastion: PostgreSQL na 55432 e MySQL na 33306.
-for protocolo in ("postgres", "mysql"):
-    texto = re.sub(rf"^({protocolo}:\n  enable: )false", r"\1true", texto, count=1, flags=re.M)
+# Protocolos além do SSH: PostgreSQL na 55432, MySQL na 33306, RDP na 13389 (a 3389 costuma ser a do próprio
+# Windows) e a API do Kubernetes na 6443 (a 8443 padrão dele é a da console), com o certificado com o nome do Den.
+PORTAS = {"postgres": None, "mysql": None, "rdp": "13389", "kubernetes": "6443"}
+def ligar(m):
+    protocolo = m.group(1)
+    s = re.sub(r"^  enable: .*$", "  enable: true", m.group(0), count=1, flags=re.M)
+    if PORTAS[protocolo]:
+        s = re.sub(r"^  listen: .*$", f"  listen: '[::]:{PORTAS[protocolo]}'", s, count=1, flags=re.M)
+    if protocolo == "kubernetes":
+        s = re.sub(r"^  certificate: .*$", "  certificate: /data/kubernetes.crt", s, count=1, flags=re.M)
+        s = re.sub(r"^  key: .*$", "  key: /data/kubernetes.key", s, count=1, flags=re.M)
+    return s
+texto = re.sub(r"^(postgres|mysql|rdp|kubernetes):\n(?:  .*\n)+", ligar, texto, flags=re.M)
 open(caminho + ".novo", "w", encoding="utf-8").write(texto)
 PY
 
