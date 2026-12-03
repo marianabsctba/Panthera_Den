@@ -127,12 +127,14 @@ try:
     # O servidor com senha errada sai da fila, para o rotacionador não ficar tentando à toa.
     banco.execute("UPDATE rotacoes SET estado = 'falhou' WHERE recurso_id = %s AND estado = 'pendente'", (quebrado,))
 finally:
+    # Sai da rotação e a fila se esvazia antes de ler a senha, para nenhuma troca atrasada deste teste mudar a senha do
+    # laboratório por baixo dos outros. Cancelar espera a troca em andamento acabar.
+    banco.execute("UPDATE recursos SET rotacao_dias = NULL, rotacionar_apos_uso = false WHERE id = %s", (servidor,))
+    banco.execute("UPDATE rotacoes SET estado = 'falhou', erro = 'teste encerrado' WHERE recurso_id = %s AND estado = 'pendente'", (servidor,))
     # O laboratório fica com a senha que valer agora, para os outros testes e a demonstração.
     vale = no_cofre(org, servidor)["senha"] if banco.execute("SELECT credencial_gravada_em FROM recursos WHERE id = %s",
                                                               (servidor,)).fetchone()["credencial_gravada_em"] else senha_do_laboratorio
     if abre(vale):
         open(LABORATORIO, "w").write(texto.replace(senha_do_laboratorio, vale))
-    # E sai da rotação, para nenhuma troca futura deste teste mudar a senha do laboratório por baixo dos outros.
-    banco.execute("UPDATE recursos SET rotacao_dias = NULL, rotacionar_apos_uso = false WHERE id = %s", (servidor,))
 
 fim()

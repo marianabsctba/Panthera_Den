@@ -49,6 +49,8 @@ while IFS='=' read -r chave conteudo; do
   echo "$chave=$conteudo" >>"$DESTINO/.env"
 done <"$BASE/.env.exemplo"
 grep -q "^DEN_CHAVE_DE_ENTRADA=" "$DESTINO/.env" || echo "DEN_CHAVE_DE_ENTRADA=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')" >>"$DESTINO/.env"
+# Assina os tokens curtos que o Den entrega às máquinas e aos pipelines de CI/CD.
+grep -q "^DEN_CHAVE_DE_MAQUINAS=" "$DESTINO/.env" || echo "DEN_CHAVE_DE_MAQUINAS=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')" >>"$DESTINO/.env"
 definir DEN_ENDERECO_PUBLICO "$PUBLICO"
 definir DEN_EMISSOR "$PUBLICO/identidade/realms/den"
 definir DEN_PROVEDOR_INTERNO "http://127.0.0.1:8180/identidade/realms/den"

@@ -158,11 +158,13 @@ try:
     registrar("o panorama mostra as senhas retiradas agora", painel["senhas_retiradas"] == 0, painel["senhas_retiradas"])
     registrar("a cadeia continua inteira", api(admin, "GET", "/api/auditoria/conferir").json()["inteira"])
 finally:
-    # O laboratório fica com a senha que valer agora, e o servidor deste teste sai da rotação.
+    # O servidor deste teste sai da rotação e a fila dele se esvazia antes de ler a senha: uma troca atrasada não pode
+    # mudar a senha do laboratório depois que ela foi devolvida ao arquivo. Cancelar espera a troca em andamento acabar.
+    banco.execute("UPDATE recursos SET rotacao_dias = NULL, rotacionar_apos_uso = false WHERE id = %s", (servidor,))
+    banco.execute("UPDATE retiradas SET estado = 'encerrada', fechada_em = now() WHERE recurso_id = %s AND estado = 'em_uso'", (servidor,))
+    banco.execute("UPDATE rotacoes SET estado = 'falhou', erro = 'teste encerrado' WHERE recurso_id = %s AND estado = 'pendente'", (servidor,))
     vale = no_cofre(org, servidor)
     if abre(vale):
         open(LABORATORIO, "w").write(texto.replace(senha_do_laboratorio, vale))
-    banco.execute("UPDATE recursos SET rotacao_dias = NULL, rotacionar_apos_uso = false WHERE id = %s", (servidor,))
-    banco.execute("UPDATE retiradas SET estado = 'encerrada', fechada_em = now() WHERE recurso_id = %s AND estado = 'em_uso'", (servidor,))
 
 fim()

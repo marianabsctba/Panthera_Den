@@ -37,11 +37,24 @@ class _ConfereChave(paramiko.MissingHostKeyPolicy):
             raise ServidorDesconhecido(f"a chave do servidor {nome} não é a que o bastion conhece")
 
 
-def entrar(host, porta, usuario, senha, conhecidas, tempo=15):
-    cliente = paramiko.SSHClient()
-    cliente.set_missing_host_key_policy(_ConfereChave(conhecidas))
-    cliente.connect(host, porta, usuario, senha, allow_agent=False, look_for_keys=False, timeout=tempo, auth_timeout=tempo, banner_timeout=tempo)
-    return cliente
+def entrar(host, porta, usuario, senha, conhecidas, tempo=15, tentativas=3):
+    """Servidor ocupado às vezes derruba a conexão antes do aperto de mão (o limite de conexões novas do sshd): isso
+    se tenta de novo na hora, algumas vezes. Senha recusada ou chave estranha, não: é falha de verdade."""
+    for tentativa in range(1, tentativas + 1):
+        cliente = paramiko.SSHClient()
+        cliente.set_missing_host_key_policy(_ConfereChave(conhecidas))
+        try:
+            cliente.connect(host, porta, usuario, senha, allow_agent=False, look_for_keys=False, timeout=tempo, auth_timeout=tempo,
+                            banner_timeout=tempo)
+            return cliente
+        except (paramiko.AuthenticationException, ServidorDesconhecido):
+            cliente.close()
+            raise
+        except (paramiko.SSHException, EOFError, ConnectionResetError):
+            cliente.close()
+            if tentativa == tentativas:
+                raise
+            time.sleep(tentativa * 2)
 
 
 def _esperar_prompt(canal, lido, desde, tempo=30):

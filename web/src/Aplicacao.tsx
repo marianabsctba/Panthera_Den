@@ -1,7 +1,7 @@
 import { Alert, AppShell, Avatar, Box, Burger, Center, Group, Loader, Menu, ScrollArea, Text, UnstyledButton } from "@mantine/core";
 import { useDisclosure } from "@mantine/hooks";
 import {
-  IconApi, IconBuildingSkyscraper, IconChartHistogram, IconChecklist, IconChevronDown, IconDatabase, IconHierarchy2, IconKey, IconLockOpen, IconLogout, IconRadar2, IconScale, IconServer2,
+  IconApi, IconAppWindow, IconBuildingSkyscraper, IconChartHistogram, IconChecklist, IconChevronDown, IconDatabase, IconHierarchy2, IconKey, IconLockOpen, IconLogout, IconRadar2, IconScale, IconServer2,
   IconShieldLock, IconTerminal2, IconUsers,
 } from "@tabler/icons-react";
 import { Component, useEffect, useState, type ComponentType, type ReactNode } from "react";
@@ -11,6 +11,7 @@ import { Entrada } from "./Entrada";
 import { PERFIS } from "./formato";
 import { caminho, ir as irPara } from "./rota";
 import { Acessos } from "./telas/Acessos";
+import { Aplicacoes } from "./telas/Aplicacoes";
 import { Auditoria } from "./telas/Auditoria";
 import { Catalogo } from "./telas/Catalogo";
 import { Chaves } from "./telas/Chaves";
@@ -49,6 +50,7 @@ const GRUPOS: { titulo: string; itens: Item[] }[] = [
     { id: "auditoria", rotulo: "Auditoria", icone: IconDatabase, permissao: "ver_auditoria", tela: Auditoria },
   ] },
   { titulo: "Administrar", itens: [
+    { id: "aplicacoes", rotulo: "Aplicações e CI/CD", icone: IconAppWindow, permissao: "gerir_chaves", tela: Aplicacoes },
     { id: "chaves", rotulo: "Chaves de API", icone: IconApi, permissao: "gerir_chaves", tela: Chaves },
     { id: "organizacoes", rotulo: "Organizações", icone: IconBuildingSkyscraper, soPlataforma: true, tela: Organizacoes },
   ] },

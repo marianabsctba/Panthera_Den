@@ -47,7 +47,7 @@ def listar(request: Request, sessao=Depends(exige(permissoes.VER_CATALOGO))):
             """SELECT DISTINCT r.id, r.nome, r.alvo_protocolo AS protocolo, r.alvo_usuario
                  FROM concessoes c JOIN direitos d ON d.id = c.direito_id JOIN recursos r ON r.id = d.recurso_id
                 WHERE c.identidade_id = %s AND c.revogada_em IS NULL AND (c.expira_em IS NULL OR c.expira_em > now())
-                  AND r.alvo_autenticacao = 'senha' AND r.credencial_gravada_em IS NOT NULL
+                  AND r.alvo_autenticacao = 'senha' AND r.credencial_gravada_em IS NOT NULL AND r.tipo <> 'segredo'
                 ORDER BY r.nome""", (sessao["identidade_id"],)).fetchall()
     return {"eu": sessao["identidade_id"], "retiradas": retiradas, "recursos": recursos}
 
@@ -55,9 +55,11 @@ def listar(request: Request, sessao=Depends(exige(permissoes.VER_CATALOGO))):
 @rotas.post("/api/retiradas", status_code=201)
 def pedir(dados: NovaRetirada, request: Request, sessao=Depends(exige(permissoes.PEDIR_ACESSO))):
     with da_organizacao(request, sessao) as con:
-        recurso = con.execute("SELECT nome, alvo_autenticacao, credencial_gravada_em FROM recursos WHERE id = %s", (dados.recurso_id,)).fetchone()
+        recurso = con.execute("SELECT nome, tipo, alvo_autenticacao, credencial_gravada_em FROM recursos WHERE id = %s", (dados.recurso_id,)).fetchone()
         if not recurso:
             raise HTTPException(status_code=404)
+        if recurso["tipo"] == "segredo":
+            raise HTTPException(status_code=422, detail="Segredo de aplicação é lido pelas máquinas, pela API do Den, não retirado por pessoas.")
         if recurso["alvo_autenticacao"] != "senha" or not recurso["credencial_gravada_em"]:
             raise HTTPException(status_code=422, detail="Este recurso não tem senha no cofre para retirar.")
         # Retirar a senha é um jeito de usar o acesso: só quem tem o acesso vigente pode pedir.

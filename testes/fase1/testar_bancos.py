@@ -179,13 +179,16 @@ finally:
     # O laboratório fica com as senhas que valem agora, e os bancos deste teste saem da rotação.
     novo = texto
     for protocolo, recurso in recursos.items():
+        # Sai da rotação e a fila se esvazia antes de ler a senha: troca atrasada não muda o banco depois. Cancelar
+        # espera a troca em andamento acabar.
+        banco.execute("UPDATE recursos SET rotacao_dias = NULL, rotacionar_apos_uso = false WHERE id = %s", (recurso,))
+        banco.execute("UPDATE rotacoes SET estado = 'falhou', erro = 'teste encerrado' WHERE recurso_id = %s AND estado = 'pendente'", (recurso,))
         try:
             vale = no_cofre(org, recurso)["senha"]
         except Exception:
             continue
         if abre(protocolo, vale):
             novo = novo.replace(senhas[protocolo], vale)
-        banco.execute("UPDATE recursos SET rotacao_dias = NULL, rotacionar_apos_uso = false WHERE id = %s", (recurso,))
     open(LABORATORIO, "w").write(novo)
 
 fim()

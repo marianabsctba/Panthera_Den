@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from den_api import acessos, governanca, permissoes
+from den_trabalhador import cofre
 from den_api.nucleo import TAMANHO_DA_PAGINA, auditar, avisar_saida, da_organizacao, exige
 
 rotas = APIRouter()
@@ -167,7 +168,7 @@ def mudar_estado(identidade_id: UUID, dados: NovoEstado, request: Request, sessa
 # ------------------------------------------------------------------ recursos e direitos
 
 class NovoRecurso(BaseModel):
-    tipo: Literal["aplicacao", "servidor", "banco", "cluster", "nuvem", "rede"]
+    tipo: Literal["aplicacao", "servidor", "banco", "cluster", "segredo", "nuvem", "rede"]
     nome: str = Field(min_length=1, max_length=200)
     # Servidor, banco ou cluster atrás do bastion: onde ele está e com que conta o bastion entra.
     alvo_host: str | None = Field(default=None, max_length=253, pattern=r"^[A-Za-z0-9.:_-]+$")
@@ -245,7 +246,10 @@ def criar_recurso(dados: NovoRecurso, request: Request, sessao=Depends(exige(per
             raise HTTPException(status_code=422, detail="Só o SSH entra com a chave do bastion: aqui a credencial fica no cofre.")
     elif dados.alvo_protocolo or dados.alvo_banco:
         raise HTTPException(status_code=422, detail="Para usar o bastion, informe endereço, porta e usuário.")
-    if dados.alvo_autenticacao == "senha" and not all(alvo):
+    segredo = dados.tipo == "segredo"
+    if segredo and any(alvo):
+        raise HTTPException(status_code=422, detail="Segredo de aplicação não fica atrás do bastion: as aplicações o leem pela API do Den.")
+    if dados.alvo_autenticacao == "senha" and not all(alvo) and not segredo:
         raise HTTPException(status_code=422, detail="Senha no cofre só vale para o que fica atrás do bastion.")
     # O Den troca sozinho a senha de servidor SSH e de banco. RDP (Windows) e token de cluster ainda não.
     rotaciona = protocolo in ROTACIONAVEIS
@@ -256,9 +260,13 @@ def criar_recurso(dados: NovoRecurso, request: Request, sessao=Depends(exige(per
                     """INSERT INTO recursos (organizacao_id, tipo, nome, alvo_host, alvo_porta, alvo_usuario, alvo_autenticacao,
                                              alvo_protocolo, alvo_banco, alvo_conferir_certificado, rotacao_dias, rotacionar_apos_uso)
                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id""",
-                    (sessao["organizacao_id"], dados.tipo, dados.nome.strip(), *alvo, dados.alvo_autenticacao,
+                    (sessao["organizacao_id"], dados.tipo, dados.nome.strip(), *alvo, "senha" if segredo else dados.alvo_autenticacao,
                      protocolo, dados.alvo_banco if protocolo in ("postgres", "mysql") else None, dados.alvo_conferir_certificado,
                      dados.rotacao_dias if rotaciona else None, dados.rotacionar_apos_uso and rotaciona)).fetchone()
+                if segredo:
+                    # O segredo nasce com o direito de leitura, que as máquinas pedem como qualquer acesso.
+                    con.execute("""INSERT INTO direitos (organizacao_id, recurso_id, nome, privilegiado, exige_aprovacao)
+                                   VALUES (%s, %s, 'leitura', false, true)""", (sessao["organizacao_id"], linha["id"]))
         except psycopg.errors.UniqueViolation:
             raise HTTPException(status_code=409, detail="Já existe um recurso com este nome.") from None
         auditar(con, request, sessao, "recurso.criado", "recurso", linha["id"],
@@ -296,13 +304,15 @@ def gravar_credencial(recurso_id: UUID, dados: Credencial, request: Request, ses
     if not request.app.state.cofre:
         raise HTTPException(status_code=503, detail="O cofre não está configurado nesta instalação.")
     with da_organizacao(request, sessao) as con:
-        recurso = con.execute("SELECT alvo_autenticacao FROM recursos WHERE id = %s FOR UPDATE", (recurso_id,)).fetchone()
+        recurso = con.execute("SELECT tipo, alvo_autenticacao FROM recursos WHERE id = %s FOR UPDATE", (recurso_id,)).fetchone()
         if not recurso:
             raise HTTPException(status_code=404)
         if recurso["alvo_autenticacao"] != "senha":
             raise HTTPException(status_code=422, detail="Este servidor entra por chave: não precisa de senha.")
         try:
-            request.app.state.cofre.guardar(sessao["organizacao_id"], recurso_id, dados.senha)
+            # Segredo de aplicação vai para a pasta dele, onde só a leitura de segredos alcança.
+            pasta = cofre.PASTA_DE_APLICACOES if recurso["tipo"] == "segredo" else ""
+            request.app.state.cofre.guardar(sessao["organizacao_id"], recurso_id, dados.senha, pasta=pasta)
         except Exception:
             log.exception("falha ao gravar no cofre")
             raise HTTPException(status_code=503, detail="O cofre não respondeu. A senha não foi gravada.") from None
@@ -315,10 +325,12 @@ def apagar_credencial(recurso_id: UUID, request: Request, sessao=Depends(exige(p
     if not request.app.state.cofre:
         raise HTTPException(status_code=503, detail="O cofre não está configurado nesta instalação.")
     with da_organizacao(request, sessao) as con:
-        if not con.execute("SELECT 1 FROM recursos WHERE id = %s FOR UPDATE", (recurso_id,)).fetchone():
+        recurso = con.execute("SELECT tipo FROM recursos WHERE id = %s FOR UPDATE", (recurso_id,)).fetchone()
+        if not recurso:
             raise HTTPException(status_code=404)
         try:
-            request.app.state.cofre.apagar(sessao["organizacao_id"], recurso_id)
+            request.app.state.cofre.apagar(sessao["organizacao_id"], recurso_id,
+                                           pasta=cofre.PASTA_DE_APLICACOES if recurso["tipo"] == "segredo" else "")
         except Exception:
             log.exception("falha ao apagar do cofre")
             raise HTTPException(status_code=503, detail="O cofre não respondeu. A senha continua lá.") from None

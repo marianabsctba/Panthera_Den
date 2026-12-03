@@ -22,9 +22,11 @@ POLITICAS = {
     "den-leitura": 'path "den/data/*" { capabilities = ["read"] }\n',
     # O rotacionador lê a senha atual e grava a nova: é o único que faz as duas coisas.
     "den-rotacao": 'path "den/data/*" { capabilities = ["read", "create", "update"] }\n',
+    # A leitura de segredos de aplicação só alcança a pasta deles: nunca a senha de um servidor.
+    "den-segredos": 'path "den/data/apps/*" { capabilities = ["read"] }\n',
 }
-PAPEIS = {"den-api": "den-escrita", "den-bastion": "den-leitura", "den-rotacao": "den-rotacao", "den-descoberta": "den-leitura", "den-retirada": "den-leitura"}
-SUFIXOS = {"den-api": "API", "den-bastion": "BASTION", "den-rotacao": "ROTACAO", "den-descoberta": "DESCOBERTA", "den-retirada": "RETIRADA"}
+PAPEIS = {"den-api": "den-escrita", "den-bastion": "den-leitura", "den-rotacao": "den-rotacao", "den-descoberta": "den-leitura", "den-retirada": "den-leitura", "den-segredos": "den-segredos"}
+SUFIXOS = {"den-api": "API", "den-bastion": "BASTION", "den-rotacao": "ROTACAO", "den-descoberta": "DESCOBERTA", "den-retirada": "RETIRADA", "den-segredos": "SEGREDOS"}
 
 
 def ler_env(caminho):
