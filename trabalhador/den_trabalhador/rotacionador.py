@@ -40,6 +40,8 @@ def agendar(con):
           FROM recursos r
          WHERE r.alvo_autenticacao = 'senha' AND r.credencial_gravada_em IS NOT NULL AND r.alvo_protocolo IN ('ssh', 'postgres', 'mysql')
            AND NOT EXISTS (SELECT 1 FROM rotacoes x WHERE x.recurso_id = r.id AND x.estado = 'pendente')
+           -- A senha que está com alguém, por retirada aprovada, não muda por baixo dela.
+           AND NOT EXISTS (SELECT 1 FROM retiradas t WHERE t.recurso_id = r.id AND t.estado = 'em_uso')
            AND (
              (r.rotacao_dias IS NOT NULL
               AND greatest(r.credencial_gravada_em, r.credencial_trocada_em) < now() - make_interval(days => r.rotacao_dias))
@@ -126,6 +128,7 @@ def uma_volta(banco, cofre_, portao):
                                          r.alvo_protocolo, r.alvo_banco, r.nome
                                     FROM rotacoes x JOIN recursos r ON r.id = x.recurso_id
                                    WHERE x.estado = 'pendente' AND x.proxima_em <= now()
+                                     AND NOT EXISTS (SELECT 1 FROM retiradas t WHERE t.recurso_id = x.recurso_id AND t.estado = 'em_uso')
                                    ORDER BY x.proxima_em LIMIT 1 FOR UPDATE OF x SKIP LOCKED""").fetchone()
             if not item:
                 return agendadas, feitas

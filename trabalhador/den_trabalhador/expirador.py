@@ -1,4 +1,4 @@
-"""Vence as concessões com prazo e encerra as revisões de acesso que passaram do prazo.
+"""Vence as concessões com prazo, as retiradas de senha e as revisões de acesso que passaram do prazo.
 
     DEN_ENV=/opt/panthera-den/.env python -m den_trabalhador.expirador
 
@@ -76,9 +76,28 @@ def encerrar_campanhas(con):
     return len(campanhas)
 
 
+def vencer_retiradas(con):
+    """A senha retirada volta sozinha no fim do prazo, e é trocada se alguém a viu e o Den sabe trocar ali."""
+    vencidas = con.execute(f"""
+        WITH alvo AS (
+          SELECT id FROM retiradas WHERE estado = 'em_uso' AND vence_em <= now() ORDER BY vence_em LIMIT {LOTE} FOR UPDATE SKIP LOCKED)
+        UPDATE retiradas x SET estado = 'vencida', fechada_em = now(), fechada_por = 'Den: prazo'
+          FROM alvo, recursos r WHERE x.id = alvo.id AND r.id = x.recurso_id
+        RETURNING x.id, x.organizacao_id, x.recurso_id, x.vezes_revelada, r.nome, r.alvo_protocolo""").fetchall()
+    for v in vencidas:
+        troca = v["alvo_protocolo"] in ("ssh", "postgres", "mysql") and v["vezes_revelada"] > 0
+        if troca:
+            con.execute("""INSERT INTO rotacoes (organizacao_id, recurso_id, motivo, pedida_por) VALUES (%s, %s, 'retirada', 'Den: prazo da retirada')
+                           ON CONFLICT DO NOTHING""", (v["organizacao_id"], v["recurso_id"]))
+        con.execute("""INSERT INTO auditoria (organizacao_id, ator, acao, alvo_tipo, alvo_id, dados)
+                       VALUES (%s, 'Den: prazo', 'retirada.vencida', 'retirada', %s, %s)""",
+                    (v["organizacao_id"], str(v["id"]), Jsonb({"recurso": v["nome"], "vezes_revelada": v["vezes_revelada"], "troca_na_fila": troca})))
+    return len(vencidas)
+
+
 def uma_volta(banco):
     with banco.connection() as con, con.transaction():
-        return vencer_concessoes(con) + encerrar_campanhas(con)
+        return vencer_concessoes(con) + vencer_retiradas(con) + encerrar_campanhas(con)
 
 
 def main():

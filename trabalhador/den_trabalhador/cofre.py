@@ -39,6 +39,11 @@ class Cofre:
         """O login do descobridor: só lê, para entrar nos destinos e listar as contas de lá."""
         return cls(valores["DEN_COFRE_ENDERECO"], valores["DEN_COFRE_DESCOBERTA_PAPEL"], valores["DEN_COFRE_DESCOBERTA_SEGREDO"])
 
+    @classmethod
+    def da_retirada(cls, valores):
+        """O login da retirada de senha com controle duplo: só lê, e só a API o usa, na hora de mostrar a senha aprovada."""
+        return cls(valores["DEN_COFRE_ENDERECO"], valores["DEN_COFRE_RETIRADA_PAPEL"], valores["DEN_COFRE_RETIRADA_SEGREDO"])
+
     def _cabecalho(self):
         if not self._token or time.monotonic() > self._vence:
             r = self.http.post("/auth/approle/login", json={"role_id": self.papel, "secret_id": self.segredo})

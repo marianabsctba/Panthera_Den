@@ -4,7 +4,8 @@
 
 - Na primeira vez, inicia o cofre e guarda a chave de recuperação num arquivo só do root.
 - Armazenamento "den/" (KV v2) para as credenciais dos servidores, uma pasta por organização.
-- Três políticas: o Den só grava e apaga, o bastion e o descobridor só leem, o rotacionador lê e grava. Nenhuma lista.
+- Três políticas: o Den só grava e apaga, o bastion, o descobridor e a retirada de senha só leem, o rotacionador lê e grava.
+  Nenhuma lista.
 - Login de cada um por AppRole, e o bastion ligado ao cofre com o login dele.
 """
 
@@ -22,8 +23,8 @@ POLITICAS = {
     # O rotacionador lê a senha atual e grava a nova: é o único que faz as duas coisas.
     "den-rotacao": 'path "den/data/*" { capabilities = ["read", "create", "update"] }\n',
 }
-PAPEIS = {"den-api": "den-escrita", "den-bastion": "den-leitura", "den-rotacao": "den-rotacao", "den-descoberta": "den-leitura"}
-SUFIXOS = {"den-api": "API", "den-bastion": "BASTION", "den-rotacao": "ROTACAO", "den-descoberta": "DESCOBERTA"}
+PAPEIS = {"den-api": "den-escrita", "den-bastion": "den-leitura", "den-rotacao": "den-rotacao", "den-descoberta": "den-leitura", "den-retirada": "den-leitura"}
+SUFIXOS = {"den-api": "API", "den-bastion": "BASTION", "den-rotacao": "ROTACAO", "den-descoberta": "DESCOBERTA", "den-retirada": "RETIRADA"}
 
 
 def ler_env(caminho):

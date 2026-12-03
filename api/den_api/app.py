@@ -23,7 +23,7 @@ from psycopg_pool import ConnectionPool
 
 # Os clientes do motor, do bastion e do provedor são os mesmos que os trabalhadores usam.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "trabalhador"))
-from den_api import acessos, administracao, catalogo, descoberta, entrada, governanca, integracao  # noqa: E402
+from den_api import acessos, administracao, catalogo, descoberta, entrada, governanca, integracao, retirada  # noqa: E402
 from den_api.nucleo import COOKIE, HORAS_DE_SESSAO, ler_env, origem, resumo_do_token  # noqa: E402
 from den_trabalhador import autorizacao, bastion, cofre, provedor  # noqa: E402
 
@@ -53,13 +53,14 @@ async def ciclo_de_vida(app):
     app.state.provedor_admin = provedor.Provedor.do_env(valores) if valores.get("DEN_PROVEDOR_SEGREDO") else None
     app.state.bastion = bastion.Bastion.do_env(valores) if valores.get("DEN_BASTION_CHAVE") else None
     app.state.cofre = cofre.Cofre.do_env(valores) if valores.get("DEN_COFRE_API_SEGREDO") else None
+    app.state.cofre_da_retirada = cofre.Cofre.da_retirada(valores) if valores.get("DEN_COFRE_RETIRADA_SEGREDO") else None
     yield
     app.state.banco.close()
 
 
 app = FastAPI(title="Panthera Den", description="Identidade, governança e acesso privilegiado. Powered by Mariana BS.",
               lifespan=ciclo_de_vida, docs_url=None, redoc_url=None, openapi_url=None)
-for modulo in (catalogo, acessos, administracao, integracao, governanca, descoberta):
+for modulo in (catalogo, acessos, administracao, integracao, governanca, descoberta, retirada):
     app.include_router(modulo.rotas)
 
 
