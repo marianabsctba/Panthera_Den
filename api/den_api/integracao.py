@@ -146,7 +146,16 @@ def listar_sessoes(request: Request, ativas: bool = False, sessao=Depends(exige(
         if ativas:
             raise HTTPException(status_code=503, detail="O bastion não respondeu.") from None
         recentes = []
-    return sorted(recentes + arquivadas, key=lambda s: str(s["inicio"]), reverse=True)
+    todas = sorted(recentes + arquivadas, key=lambda s: str(s["inicio"]), reverse=True)
+    # Os alertas da análise de cada sessão: quantos, e o mais grave.
+    with da_organizacao(request, sessao) as con:
+        alertas = {str(a["sessao_id"]): a for a in con.execute(
+            """SELECT sessao_id, count(*) AS alertas,
+                      (array_agg(gravidade ORDER BY CASE gravidade WHEN 'critica' THEN 0 WHEN 'alta' THEN 1 WHEN 'media' THEN 2 ELSE 3 END))[1] AS gravidade,
+                      bool_or(acao <> 'alertou') AS derrubada
+                 FROM eventos_de_sessao WHERE sessao_id = ANY(%s::uuid[]) GROUP BY sessao_id""", ([s["id"] for s in todas],)).fetchall()}
+    return [{**s, "alertas": alertas.get(s["id"], {}).get("alertas", 0), "gravidade": alertas.get(s["id"], {}).get("gravidade"),
+             "derrubada_pela_analise": alertas.get(s["id"], {}).get("derrubada", False)} for s in todas]
 
 
 @rotas.get("/api/sessoes/{sessao_id}/gravacao")

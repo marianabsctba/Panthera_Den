@@ -1,7 +1,7 @@
 import { Alert, AppShell, Avatar, Box, Burger, Center, Group, Loader, Menu, ScrollArea, Text, UnstyledButton } from "@mantine/core";
 import { useDisclosure } from "@mantine/hooks";
 import {
-  IconApi, IconAppWindow, IconBuildingSkyscraper, IconChartHistogram, IconChecklist, IconChevronDown, IconDatabase, IconHierarchy2, IconKey, IconLockOpen, IconLogout, IconRadar2, IconScale, IconServer2,
+  IconApi, IconAppWindow, IconBuildingSkyscraper, IconChartHistogram, IconChecklist, IconChevronDown, IconDatabase, IconHierarchy2, IconKey, IconLockOpen, IconLogout, IconRadar2, IconAlertTriangle, IconScale, IconServer2,
   IconShieldLock, IconTerminal2, IconUsers,
 } from "@tabler/icons-react";
 import { Component, useEffect, useState, type ComponentType, type ReactNode } from "react";
@@ -11,6 +11,7 @@ import { Entrada } from "./Entrada";
 import { PERFIS } from "./formato";
 import { caminho, ir as irPara } from "./rota";
 import { Acessos } from "./telas/Acessos";
+import { Analise } from "./telas/Analise";
 import { Aplicacoes } from "./telas/Aplicacoes";
 import { Auditoria } from "./telas/Auditoria";
 import { Catalogo } from "./telas/Catalogo";
@@ -41,6 +42,7 @@ const GRUPOS: { titulo: string; itens: Item[] }[] = [
     { id: "retiradas", rotulo: "Retirada de senha", icone: IconLockOpen, permissao: "ver_catalogo", tela: Retiradas },
     { id: "catalogo", rotulo: "Recursos e direitos", icone: IconShieldLock, permissao: "ver_catalogo", tela: Catalogo },
     { id: "sessoes", rotulo: "Sessões nos servidores", icone: IconTerminal2, permissao: "ver_sessoes", tela: Sessoes },
+    { id: "analise", rotulo: "Análise de sessão", icone: IconAlertTriangle, permissao: "ver_sessoes", tela: Analise },
     { id: "descobertas", rotulo: "Contas descobertas", icone: IconRadar2, permissao: "ver_auditoria", tela: Descobertas },
   ] },
   { titulo: "Governança", itens: [

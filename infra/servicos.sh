@@ -85,9 +85,10 @@ unidade expirador trabalhador trabalhador "$PY -u -m den_trabalhador.expirador"
 unidade arquivador trabalhador trabalhador "$PY -u -m den_trabalhador.arquivador"
 unidade rotacionador trabalhador trabalhador "$PY -u -m den_trabalhador.rotacionador"
 unidade descobridor trabalhador trabalhador "$PY -u -m den_trabalhador.descobridor"
+unidade analista trabalhador trabalhador "$PY -u -m den_trabalhador.analista"
 
 systemctl daemon-reload
-for servico in api propagador expirador arquivador rotacionador descobridor; do
+for servico in api propagador expirador arquivador rotacionador descobridor analista; do
   systemctl enable --now "den-$servico" >/dev/null
   systemctl restart "den-$servico"
 done

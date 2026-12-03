@@ -18,6 +18,7 @@ interface Dados {
   privilegiadas_fora_do_cofre: number;
   senhas_retiradas: number;
   retiradas_pendentes: number;
+  alertas_de_sessao: number;
 }
 
 const abrir = (tela: string) => {
@@ -44,6 +45,7 @@ export function Panorama() {
         <Numero rotulo="Senhas que não trocaram" valor={dados.senhas_sem_troca} detalhe="a última troca falhou" destaque={dados.senhas_sem_troca ? "#ff5a52" : undefined} aoClicar={() => abrir("catalogo")} />
         <Numero rotulo="Privilegiadas fora do cofre" valor={dados.privilegiadas_fora_do_cofre} detalhe="achadas nos servidores, bancos e clusters" destaque={dados.privilegiadas_fora_do_cofre ? "#ff5a52" : undefined} aoClicar={() => abrir("descobertas")} />
         <Numero rotulo="Senhas retiradas agora" valor={dados.senhas_retiradas} detalhe={dados.retiradas_pendentes ? `${dados.retiradas_pendentes} esperando decisão` : "com controle duplo"} destaque={dados.senhas_retiradas ? "#ff9f43" : undefined} aoClicar={() => abrir("retiradas")} />
+        <Numero rotulo="Alertas de sessão" valor={dados.alertas_de_sessao} detalhe="altos e críticos, últimas 24 h" destaque={dados.alertas_de_sessao ? "#ff5a52" : undefined} aoClicar={() => abrir("analise")} />
         <Numero rotulo="Entregas atrasadas" valor={dados.entregas_atrasadas} detalhe="ao motor de autorização" destaque={dados.entregas_atrasadas ? "#ff5a52" : undefined} />
       </SimpleGrid>
       <Painel titulo="Identidades">

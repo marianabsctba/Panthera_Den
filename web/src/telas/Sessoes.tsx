@@ -1,13 +1,18 @@
 import "asciinema-player/dist/bundle/asciinema-player.css";
 
-import { Box, Button, Code, Drawer, Group, Modal, ScrollArea, SegmentedControl, Slider, Stack, Table, Text } from "@mantine/core";
+import { Badge, Box, Button, Code, Drawer, Group, Modal, ScrollArea, SegmentedControl, Slider, Stack, Table, Text } from "@mantine/core";
 import { create } from "asciinema-player";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { enviar, useDados, usePode } from "../api";
 import { AcoesDaLinha, Cabecalho, Carregando, Data, Estado, Painel, Tabela } from "../componentes";
 
-interface Sessao { id: string; pessoa: string | null; protocolo: string; origem: string | null; inicio: string; fim: string | null; alvo: string; ativa: boolean; arquivada: boolean }
+interface Sessao { id: string; pessoa: string | null; protocolo: string; origem: string | null; inicio: string; fim: string | null; alvo: string; ativa: boolean; arquivada: boolean;
+  alertas: number; gravidade: string | null; derrubada_pela_analise: boolean }
+interface Alerta { regra: string; gravidade: string; trecho: string; momento: number; acao: string }
+
+export const GRAVIDADES: Record<string, [string, string]> = { critica: ["red", "Crítica"], alta: ["orange", "Alta"], media: ["yellow", "Média"], baixa: ["gray", "Baixa"] };
+export const ACOES_DA_ANALISE: Record<string, string> = { alertou: "alertou", encerrou: "derrubou a sessão", encerrou_e_revogou: "derrubou e revogou o acesso" };
 
 interface Consulta { t: number; consulta: string }
 interface Chamada { t: number; metodo: string; caminho: string; status: number }
@@ -16,14 +21,38 @@ interface Quadro { type: string; time: number; width?: number; height?: number; 
 const segundos = (t: number) => `${String(Math.floor(t / 60)).padStart(2, "0")}:${(t % 60).toFixed(1).padStart(4, "0")}`;
 
 /** O terminal toca no player do asciinema, só com o que apareceu na tela. */
-function Terminal({ texto }: { texto: string }) {
+function Terminal({ texto, irPara }: { texto: string; irPara: { t: number } | null }) {
   const [lugar, setLugar] = useState<HTMLDivElement | null>(null);
+  const player = useRef<{ dispose: () => void; seek: (t: number) => void; play: () => void } | null>(null);
   useEffect(() => {
     if (!lugar) return;
-    const player = create({ data: texto }, lugar, { fit: "width", idleTimeLimit: 2, theme: "asciinema", autoPlay: true });
-    return () => player.dispose();
+    player.current = create({ data: texto }, lugar, { fit: "width", idleTimeLimit: 2, theme: "asciinema", autoPlay: true });
+    return () => player.current?.dispose();
   }, [texto, lugar]);
+  useEffect(() => {
+    // Do alerta para o momento dele na gravação, com um pouco antes para ver o que levou até ali.
+    if (irPara) player.current?.seek(Math.max(0, irPara.t - 3));
+  }, [irPara]);
   return <Box ref={setLugar} />;
+}
+
+/** Os alertas da análise desta sessão, no momento em que aconteceram. No terminal, clicar leva a gravação até lá. */
+function Alertas({ sessaoId, aoEscolher }: { sessaoId: string; aoEscolher: (t: number) => void }) {
+  const { dados } = useDados<Alerta[]>(`/api/sessoes/${sessaoId}/eventos`);
+  if (!dados?.length) return null;
+  return (
+    <Stack gap={4} mb="sm">
+      {dados.map((a, i) => (
+        <Group key={i} gap={8} wrap="nowrap" className="linha-clicavel" onClick={() => aoEscolher(Number(a.momento))} style={{ cursor: "pointer" }}>
+          {tempo(Number(a.momento))}
+          <Badge size="sm" variant="light" color={GRAVIDADES[a.gravidade][0]} tt="none">{GRAVIDADES[a.gravidade][1]}</Badge>
+          <Text size="sm" style={{ flexShrink: 0 }}>{a.regra}</Text>
+          <Text size="xs" c="dimmed" className="mono" truncate>{a.trecho}</Text>
+          {a.acao !== "alertou" && <Text size="xs" c="red.4" style={{ flexShrink: 0 }}>{ACOES_DA_ANALISE[a.acao]}</Text>}
+        </Group>
+      ))}
+    </Stack>
+  );
 }
 
 /** A área de trabalho toca num canvas: cada quadro é um pedaço da tela, em PNG, no ponto em que apareceu. Voltar no
@@ -118,8 +147,10 @@ const tempo = (t: number) => <Text size="xs" className="numero">{segundos(t)}</T
 function Gravacao({ sessao, aoFechar }: { sessao: Sessao | null; aoFechar: () => void }) {
   const [erro, setErro] = useState<string | null>(null);
   const [gravacao, setGravacao] = useState<{ formato: string; texto: string } | null>(null);
+  const [irPara, setIrPara] = useState<{ t: number } | null>(null);
   useEffect(() => {
     if (!sessao) return;
+    setIrPara(null);
     setErro(null);
     setGravacao(null);
     fetch(`/api/sessoes/${sessao.id}/gravacao`, { credentials: "same-origin" })
@@ -132,6 +163,7 @@ function Gravacao({ sessao, aoFechar }: { sessao: Sessao | null; aoFechar: () =>
   const linhas = <T,>() => gravacao!.texto.split("\n").filter(Boolean).map((l) => JSON.parse(l) as T);
   return (
     <Drawer opened={!!sessao} onClose={aoFechar} size="xl" title={sessao ? `${sessao.pessoa} em ${sessao.alvo}` : ""}>
+      {sessao && <Alertas sessaoId={sessao.id} aoEscolher={(t) => setIrPara({ t })} />}
       {erro ? <Text size="sm" c="red.4">{erro}</Text> : !gravacao ? <Carregando /> : (
         gravacao.formato === "consultas-v1" ? (
           <Lista itens={linhas<Consulta>()} vazio="Nenhuma consulta nesta sessão." colunas={[
@@ -147,7 +179,7 @@ function Gravacao({ sessao, aoFechar }: { sessao: Sessao | null; aoFechar: () =>
           ]} />
         ) : gravacao.formato === "tela-v1" ? (
           <AreaDeTrabalho eventos={linhas<Quadro>()} />
-        ) : <Terminal texto={gravacao.texto} />
+        ) : <Terminal texto={gravacao.texto} irPara={irPara} />
       )}
     </Drawer>
   );
@@ -179,11 +211,17 @@ export function Sessoes() {
             { titulo: "De onde", celula: (s) => <Text size="xs" className="mono">{s.origem ?? "-"}</Text> },
             { titulo: "Início", celula: (s) => <Data valor={s.inicio} /> },
             { titulo: "Fim", celula: (s) => <Data valor={s.fim} /> },
+            { titulo: "Análise", celula: (s) => s.alertas ? (
+              <Stack gap={0}>
+                <Text size="xs" fw={600} c={`${GRAVIDADES[s.gravidade ?? "baixa"][0]}.4`} style={{ whiteSpace: "nowrap" }}>{s.alertas} {s.alertas === 1 ? "alerta" : "alertas"}</Text>
+                {s.derrubada_pela_analise && <Text size="xs" c="red.4">derrubada</Text>}
+              </Stack>
+            ) : <Text size="xs" c="dimmed">-</Text> },
             { titulo: "Estado", celula: (s) => (
-              <Group gap={6} wrap="nowrap">
+              <Stack gap={4} align="flex-start">
                 <Estado tipo={s.ativa ? "vigente" : "vencida"}>{s.ativa ? "Conectada" : "Encerrada"}</Estado>
                 {s.arquivada && <Estado tipo="ativa">Gravação arquivada</Estado>}
-              </Group>
+              </Stack>
             ) },
             { titulo: "", celula: (s) => (
               <AcoesDaLinha rotulo="Ações da sessão" itens={[
