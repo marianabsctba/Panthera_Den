@@ -1,6 +1,6 @@
 import "asciinema-player/dist/bundle/asciinema-player.css";
 
-import { Box, Button, Drawer, Group, Modal, SegmentedControl, Stack, Text } from "@mantine/core";
+import { Box, Button, Code, Drawer, Group, Modal, ScrollArea, SegmentedControl, Stack, Table, Text } from "@mantine/core";
 import { create } from "asciinema-player";
 import { useEffect, useState } from "react";
 
@@ -9,29 +9,55 @@ import { AcoesDaLinha, Cabecalho, Carregando, Data, Estado, Painel, Tabela } fro
 
 interface Sessao { id: string; pessoa: string | null; protocolo: string; origem: string | null; inicio: string; fim: string | null; alvo: string; ativa: boolean; arquivada: boolean }
 
-/** A gravação toca aqui mesmo, só com o que apareceu na tela. Abrir fica registrado na auditoria. */
+interface Consulta { t: number; consulta: string }
+
+const segundos = (t: number) => `${String(Math.floor(t / 60)).padStart(2, "0")}:${(t % 60).toFixed(1).padStart(4, "0")}`;
+
+/** A gravação toca aqui mesmo: a de terminal só com o que apareceu na tela, a de banco como a lista das consultas.
+ * Abrir fica registrado na auditoria. */
 function Gravacao({ sessao, aoFechar }: { sessao: Sessao | null; aoFechar: () => void }) {
   // A gaveta só monta o conteúdo depois de abrir: o player espera o lugar existir.
   const [lugar, setLugar] = useState<HTMLDivElement | null>(null);
   const [erro, setErro] = useState<string | null>(null);
+  const [consultas, setConsultas] = useState<Consulta[] | null>(null);
   useEffect(() => {
     if (!sessao || !lugar) return;
     setErro(null);
+    setConsultas(null);
     let player: { dispose: () => void } | null = null;
     fetch(`/api/sessoes/${sessao.id}/gravacao`, { credentials: "same-origin" })
       .then(async (r) => {
         if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail ?? "Não foi possível abrir a gravação.");
-        return r.text();
+        return { texto: await r.text(), deBanco: (r.headers.get("Content-Type") ?? "").includes("ndjson") };
       })
-      .then((texto) => {
-        player = create({ data: texto }, lugar, { fit: "width", idleTimeLimit: 2, theme: "asciinema", autoPlay: true });
+      .then(({ texto, deBanco }) => {
+        if (deBanco) setConsultas(texto.split("\n").filter(Boolean).map((l) => JSON.parse(l) as Consulta));
+        else player = create({ data: texto }, lugar, { fit: "width", idleTimeLimit: 2, theme: "asciinema", autoPlay: true });
       })
       .catch((e: Error) => setErro(e.message));
     return () => player?.dispose();
   }, [sessao, lugar]);
   return (
     <Drawer opened={!!sessao} onClose={aoFechar} size="xl" title={sessao ? `${sessao.pessoa} em ${sessao.alvo}` : ""}>
-      {erro ? <Text size="sm" c="red.4">{erro}</Text> : <Box ref={setLugar} />}
+      {erro ? <Text size="sm" c="red.4">{erro}</Text> : (
+        <Box ref={setLugar}>
+          {consultas && (consultas.length === 0 ? <Text size="sm" c="dimmed">Nenhuma consulta nesta sessão.</Text> : (
+            <ScrollArea>
+              <Table>
+                <Table.Thead><Table.Tr><Table.Th w={80}>Tempo</Table.Th><Table.Th>Consulta</Table.Th></Table.Tr></Table.Thead>
+                <Table.Tbody>
+                  {consultas.map((c, i) => (
+                    <Table.Tr key={i}>
+                      <Table.Td className="numero"><Text size="xs">{segundos(c.t)}</Text></Table.Td>
+                      <Table.Td><Code block className="mono" style={{ whiteSpace: "pre-wrap" }}>{c.consulta}</Code></Table.Td>
+                    </Table.Tr>
+                  ))}
+                </Table.Tbody>
+              </Table>
+            </ScrollArea>
+          ))}
+        </Box>
+      )}
     </Drawer>
   );
 }
@@ -49,7 +75,7 @@ export function Sessoes() {
   };
   return (
     <>
-      <Cabecalho titulo="Sessões" ajuda="Quem está, ou esteve, dentro dos servidores pelo bastion. Toda sessão é gravada, e a gravação fica arquivada no Den para sempre, com prova de que não foi alterada.">
+      <Cabecalho titulo="Sessões" ajuda="Quem está, ou esteve, dentro dos servidores e bancos pelo bastion. Toda sessão é gravada (nos bancos, cada consulta), e a gravação fica arquivada no Den para sempre, com prova de que não foi alterada.">
         <SegmentedControl size="xs" value={ativas} onChange={setAtivas} data={[{ value: "0", label: "Todas" }, { value: "1", label: "Só conectadas agora" }]} />
         <Button onClick={recarregar}>Atualizar</Button>
       </Cabecalho>
@@ -57,7 +83,7 @@ export function Sessoes() {
         {!dados ? <Carregando erro={erro} /> : (
           <Tabela linhas={dados} chave={(s) => s.id} vazio={ativas === "1" ? "Ninguém conectado agora." : "Nenhuma sessão ainda."} colunas={[
             { titulo: "Pessoa", celula: (s) => <Text size="sm">{s.pessoa ?? "-"}</Text> },
-            { titulo: "Servidor", celula: (s) => <Text size="sm">{s.alvo}</Text> },
+            { titulo: "Onde", celula: (s) => <Text size="sm">{s.alvo}</Text> },
             { titulo: "Protocolo", celula: (s) => <Text size="sm" tt="uppercase">{s.protocolo}</Text> },
             { titulo: "De onde", celula: (s) => <Text size="xs" className="mono">{s.origem ?? "-"}</Text> },
             { titulo: "Início", celula: (s) => <Data valor={s.inicio} /> },
@@ -70,7 +96,7 @@ export function Sessoes() {
             ) },
             { titulo: "", celula: (s) => (
               <AcoesDaLinha rotulo="Ações da sessão" itens={[
-                { texto: "Assistir gravação", aoClicar: () => setAssistindo(s) },
+                { texto: /postgres|mysql/i.test(s.protocolo) ? "Ver consultas" : "Assistir gravação", aoClicar: () => setAssistindo(s) },
                 ...(s.ativa && pode("revogar_acessos") ? [{ texto: "Derrubar agora", perigo: true, aoClicar: () => setEncerrando(s) }] : []),
               ]} />
             ) },

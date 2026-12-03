@@ -3,10 +3,11 @@ import { useState } from "react";
 
 import { detalhe, enviar, pedir, useDados, useEu, usePode } from "../api";
 import { Cabecalho, Carregando, Data, Estado, Painel, Privilegiado, Tabela, Vazio } from "../componentes";
-import { TIPOS_DE_RECURSO } from "../formato";
+import { PROTOCOLOS, TIPOS_DE_RECURSO, comandoDeEntrada } from "../formato";
 
 export interface Direito { id: string; recurso_id: string; nome: string; privilegiado: boolean; exige_aprovacao: boolean; horas_maximas: number | null; vigentes: number }
-export interface Recurso { id: string; tipo: string; nome: string; criado_em: string; alvo_host: string | null; alvo_porta: number | null; alvo_usuario: string | null; alvo_autenticacao: string; credencial_gravada_em: string | null;
+export interface Recurso { id: string; tipo: string; nome: string; criado_em: string; alvo_host: string | null; alvo_porta: number | null; alvo_usuario: string | null; alvo_autenticacao: string;
+  alvo_protocolo: string | null; alvo_banco: string | null; credencial_gravada_em: string | null;
   credencial_trocada_em: string | null; rotacao_dias: number | null; rotacionar_apos_uso: boolean; ultima_troca: string | null; erro_da_ultima_troca: string | null;
   direitos: Direito[] }
 
@@ -18,12 +19,26 @@ function NovoRecurso({ aberto, aoFechar, aoCriar }: { aberto: boolean; aoFechar:
   const [porta, setPorta] = useState<number | string>(22);
   const [usuario, setUsuario] = useState("");
   const [autenticacao, setAutenticacao] = useState("chave");
+  const [protocolo, setProtocolo] = useState("postgres");
+  const [nomeDoBanco, setNomeDoBanco] = useState("");
+  const [conferir, setConferir] = useState(true);
   const [diasDeRotacao, setDiasDeRotacao] = useState<number | string>(30);
   const [erro, setErro] = useState<string | null>(null);
+  const comBastion = (tipo === "servidor" || tipo === "banco") && bastion;
+  const mudarTipo = (v: string) => {
+    setTipo(v);
+    setPorta(v === "banco" ? (protocolo === "mysql" ? 3306 : 5432) : 22);
+  };
+  const mudarProtocolo = (v: string) => {
+    setProtocolo(v);
+    setPorta(v === "mysql" ? 3306 : 5432);
+  };
   const criar = async () => {
     setErro(null);
-    const alvo = tipo === "servidor" && bastion
-      ? { alvo_host: host.trim(), alvo_porta: Number(porta), alvo_usuario: usuario.trim(), alvo_autenticacao: autenticacao,
+    const ehBanco = tipo === "banco";
+    const alvo = comBastion
+      ? { alvo_host: host.trim(), alvo_porta: Number(porta), alvo_usuario: usuario.trim(), alvo_autenticacao: ehBanco ? "senha" : autenticacao,
+          alvo_protocolo: ehBanco ? protocolo : "ssh", alvo_banco: ehBanco && nomeDoBanco.trim() ? nomeDoBanco.trim() : null, alvo_conferir_certificado: !ehBanco || conferir,
           rotacao_dias: Number(diasDeRotacao) || null } : {};
     const r = await enviar("/api/recursos", { tipo, nome, ...alvo });
     if (!r.ok) {
@@ -36,19 +51,35 @@ function NovoRecurso({ aberto, aoFechar, aoCriar }: { aberto: boolean; aoFechar:
   return (
     <Modal opened={aberto} onClose={aoFechar} title="Novo recurso">
       <Stack>
-        <Select label="Tipo" value={tipo} onChange={(v) => setTipo(v ?? "aplicacao")} allowDeselect={false} data={Object.entries(TIPOS_DE_RECURSO).map(([value, label]) => ({ value, label }))} />
+        <Select label="Tipo" value={tipo} onChange={(v) => mudarTipo(v ?? "aplicacao")} allowDeselect={false} data={Object.entries(TIPOS_DE_RECURSO).map(([value, label]) => ({ value, label }))} />
         <TextInput label="Nome" placeholder="ERP, banco de vendas, conta da nuvem" value={nome} onChange={(e) => setNome(e.currentTarget.value)} required />
-        {tipo === "servidor" && (
+        {(tipo === "servidor" || tipo === "banco") && (
           <>
-            <Switch label="Acesso pelo bastion" description="SSH com sessão gravada, liberado só pelo tempo aprovado" checked={bastion} onChange={(e) => setBastion(e.currentTarget.checked)} />
+            <Switch label="Acesso pelo bastion" checked={bastion} onChange={(e) => setBastion(e.currentTarget.checked)}
+              description={tipo === "banco" ? "Cada consulta gravada, com a senha no cofre, liberado só pelo tempo aprovado" : "SSH com sessão gravada, liberado só pelo tempo aprovado"} />
+            {bastion && tipo === "banco" && (
+              <Group grow align="flex-end">
+                <SegmentedControl value={protocolo} onChange={mudarProtocolo} data={[{ value: "postgres", label: "PostgreSQL" }, { value: "mysql", label: "MySQL" }]} />
+                <TextInput label="Banco" placeholder="vendas" value={nomeDoBanco} onChange={(e) => setNomeDoBanco(e.currentTarget.value)} />
+              </Group>
+            )}
             {bastion && (
               <Group grow align="flex-start">
                 <TextInput label="Endereço" placeholder="10.0.0.12" value={host} onChange={(e) => setHost(e.currentTarget.value)} required />
                 <NumberInput label="Porta" min={1} max={65535} value={porta} onChange={setPorta} />
-                <TextInput label="Usuário" placeholder="admin" value={usuario} onChange={(e) => setUsuario(e.currentTarget.value)} required />
+                <TextInput label="Usuário" placeholder={tipo === "banco" ? "dba" : "admin"} value={usuario} onChange={(e) => setUsuario(e.currentTarget.value)} required />
               </Group>
             )}
-            {bastion && (
+            {bastion && tipo === "banco" && (
+              <Stack gap={4}>
+                <Text size="xs" c="dimmed">A senha do banco fica no cofre e o bastion a busca na hora de entrar. Ninguém a vê de volta, e o Den a troca sozinho, com a própria conta, sem precisar de administrador.</Text>
+                <NumberInput label="Trocar a senha a cada (dias)" description="Além disso, ela é trocada depois de cada uso." min={1} max={365}
+                  value={diasDeRotacao} onChange={setDiasDeRotacao} />
+                <Switch label="Conferir o certificado do banco" checked={conferir} onChange={(e) => setConferir(e.currentTarget.checked)}
+                  description={conferir ? "O bastion só fala com o banco se o certificado dele for de uma autoridade conhecida." : "Desligado: a conexão é cifrada, mas sem saber se é mesmo o banco. Use só com certificado próprio."} />
+              </Stack>
+            )}
+            {bastion && tipo === "servidor" && (
               <Stack gap={4}>
                 <Text size="sm" fw={500}>Como o bastion entra</Text>
                 <SegmentedControl value={autenticacao} onChange={setAutenticacao}
@@ -198,7 +229,7 @@ function SenhaNoCofre({ recurso, aoFechar, aoGravar }: { recurso: Recurso | null
     <Modal opened={!!recurso} onClose={fechar} title={`Senha de ${recurso?.alvo_usuario ?? ""} em ${recurso?.nome ?? ""}`}>
       <Stack>
         <Text size="sm">A senha vai para o cofre. Quem tiver o acesso aprovado entra pelo bastion sem conhecê-la.</Text>
-        <PasswordInput label="Senha do servidor" value={senha} onChange={(e) => setSenha(e.currentTarget.value)} autoComplete="new-password" required />
+        <PasswordInput label={recurso?.tipo === "banco" ? "Senha do banco" : "Senha do servidor"} value={senha} onChange={(e) => setSenha(e.currentTarget.value)} autoComplete="new-password" required />
         {erro && <Alert color="red" variant="light" p="xs"><Text size="sm">{erro}</Text></Alert>}
         <Group justify="flex-end">
           <Button variant="subtle" color="gray" onClick={fechar}>Cancelar</Button>
@@ -225,11 +256,12 @@ export function Catalogo() {
       {!dados ? <Carregando erro={erro} /> : dados.length === 0 ? <Painel><Vazio>Nenhum recurso cadastrado.</Vazio></Painel> : (
         <Stack>
           {dados.map((r) => (
-            <Painel key={r.id} titulo={r.nome} acao={<Group gap="xs"><Badge variant="light" color="gray" tt="none">{TIPOS_DE_RECURSO[r.tipo]}</Badge>{r.alvo_host && <Badge variant="outline" color="pink" tt="none">bastion</Badge>}{gerir && <Button size="xs" onClick={() => setNoRecurso(r)}>Novo direito</Button>}</Group>}>
+            <Painel key={r.id} titulo={r.nome} acao={<Group gap="xs"><Badge variant="light" color="gray" tt="none">{TIPOS_DE_RECURSO[r.tipo]}</Badge>{r.alvo_host && <Badge variant="outline" color="pink" tt="none">bastion · {PROTOCOLOS[r.alvo_protocolo ?? "ssh"]}</Badge>}{gerir && <Button size="xs" onClick={() => setNoRecurso(r)}>Novo direito</Button>}</Group>}>
               {r.alvo_autenticacao === "senha" && <SenhaDoServidor recurso={r} gerir={gerir} aoGravar={() => setNoCofre(r)} aoMudar={recarregar} />}
               {r.alvo_host && (
                 <Text size="xs" c="dimmed" mb="sm">
-                  Com o acesso liberado, entre com <Code className="mono">{`ssh -p 2232 "${eu.email}:den-${r.id}"@${window.location.hostname}`}</Code>
+                  Com o acesso liberado, entre com <Code className="mono">{comandoDeEntrada(r.alvo_protocolo, eu.email, r.id, r.alvo_banco)}</Code>
+                  {r.alvo_protocolo === "mysql" && " (o bilhete sai em Meus servidores)"}
                 </Text>
               )}
               {r.direitos.length === 0 ? <Text size="sm" c="dimmed">Nenhum direito ainda.</Text> : (

@@ -130,6 +130,7 @@ Concluída, e coberta por `testes/fase1/testar_acesso_privilegiado.py`:
 - [x] Cofre destranca sozinho ao reiniciar.
 - [x] Gravações arquivadas no Den (`den_trabalhador.arquivador`): compactadas, sem UPDATE nem DELETE no banco, com o SHA-256 na trilha encadeada e conferido a cada vez que alguém assiste. O bastion apaga as dele depois de 30 dias; o Den guarda a sua para sempre.
 - [x] Rotação das senhas de servidor (`den_trabalhador.rotacionador`, `testes/fase1/testar_rotacao.py`): depois de cada uso, por prazo e na hora. A troca é feita por SSH com o `passwd`, com a senha atual, sem root nem agente, conferindo a chave do servidor contra a que o bastion conhece. A senha nova vai primeiro para o cofre como "em troca", depois para o servidor, é conferida entrando com ela e só então vira a senha do cofre: se cair no meio, a próxima volta descobre qual vale. O rotacionador tem login próprio no cofre, o único que lê e grava.
+- [x] Bancos atrás do bastion (`testes/fase1/testar_bancos.py`): PostgreSQL na porta 55432 e MySQL na 33306, com a senha do cofre. No PostgreSQL a entrada é aprovada no navegador, como no SSH. O MySQL não tem como mostrar o aviso de aprovação, então a pessoa gera na console um bilhete do bastion: só dela, só naquele banco, 15 minutos para começar e 5 conexões, apagado quando o acesso cai. O Den não guarda o bilhete. A gravação de banco é a lista das consultas (`consultas-v1`), arquivada e conferida como a de terminal. A troca da senha entra com a própria conta e a senha atual: no PostgreSQL a senha nova já sai cifrada em SCRAM, então não aparece na rede nem no registro do banco; no MySQL vai pelo `ALTER USER CURRENT_USER() ... REPLACE`.
 - [x] Sessão SSH de ponta a ponta (`testes/fase1/testar_sessao_gravada.py`): login no bastion pelo provedor, SSH aprovado no navegador, comando no servidor, revogação derrubando a sessão e a gravação assistida pela console.
 - [x] Gravação na console em asciicast, só com a saída do terminal: o que a pessoa digita, como uma senha de sudo, fica de fora. Assistir fica na auditoria.
 
@@ -143,7 +144,9 @@ Decisões:
 Limites:
 
 - A mensagem que o bastion escreve no terminal do SSH sai em inglês: ela vem do Warpgate, que o Den não altera.
-- A rotação cobre servidores Linux por SSH. Bancos (motor de segredos de banco do OpenBao), AD/LDAP e Windows ficam para os próximos blocos.
+- A rotação cobre servidores Linux por SSH e bancos PostgreSQL e MySQL. AD/LDAP e Windows ficam para os próximos blocos.
+- O bastion confere o certificado TLS do banco. Banco com certificado próprio precisa da autoridade dele na confiança do bastion, ou do cadastro com a conferência desligada (fica marcado na auditoria). A troca de senha que o rotacionador faz direto no banco usa TLS quando o banco oferece, sem conferir o certificado.
+- O bilhete do MySQL não passa pelo autenticador na hora da conexão: quem o gera já entrou na console com ele, e o bilhete vale minutos e poucas conexões.
 - O destrave automático usa chave estática num arquivo do servidor: quem tem o disco inteiro tem a chave. Em produção, troque o bloco `seal` de `infra/cofre/den.hcl` por KMS, PKCS#11 ou o transit de outro cofre.
 - O token raiz do cofre fica no `.env` do root, para o instalador reaplicar a configuração. Em produção, revogue-o depois de instalar e gere outro pela chave de recuperação quando precisar.
 

@@ -4,6 +4,7 @@
 
 O bastion apaga as gravações dele depois de um prazo. O Den guarda a sua cópia para sempre: compactada, sem
 UPDATE nem DELETE no banco, e com o resumo SHA-256 na trilha de auditoria da organização, que é encadeada.
+Sessão de terminal vira asciicast; sessão de banco, a lista das consultas que a pessoa fez.
 Gravação que ainda não fechou espera a próxima volta. Roda em várias cópias sem arquivar duas vezes.
 """
 
@@ -37,19 +38,22 @@ def uma_volta(banco, portao):
         recurso = next((recursos[n] for n in nomes if n in recursos), None)
         if not recurso:
             continue
-        terminais = [g for g in portao.gravacoes(sessao["id"]) if g["kind"] == "Terminal"]
-        if not terminais:
-            continue
-        cast = portao.gravacao_em_asciicast(terminais[0]["id"]).encode()
+        if sessao.get("protocol") in ("PostgreSQL", "MySQL"):
+            formato, cast = "consultas-v1", portao.consultas_da_sessao(sessao["id"], sessao["started"]).encode()
+        else:
+            terminais = [g for g in portao.gravacoes(sessao["id"]) if g["kind"] == "Terminal"]
+            if not terminais:
+                continue
+            formato, cast = "asciicast-v2", portao.gravacao_em_asciicast(terminais[0]["id"]).encode()
         resumo = hashlib.sha256(cast).hexdigest()
         with banco.connection() as con, con.transaction():
             linha = con.execute(
                 """INSERT INTO gravacoes (sessao_id, organizacao_id, recurso_id, pessoa, protocolo, origem, inicio, fim, formato, conteudo,
                                           tamanho, resumo)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'asciicast-v2', %s, %s, %s)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                    ON CONFLICT (sessao_id) DO NOTHING RETURNING sessao_id""",
                 (sessao["id"], recurso["organizacao_id"], recurso["id"], sessao.get("username"), sessao.get("protocol"),
-                 sessao.get("remote_address"), sessao["started"], sessao["ended"], gzip.compress(cast), len(cast), resumo)).fetchone()
+                 sessao.get("remote_address"), sessao["started"], sessao["ended"], formato, gzip.compress(cast), len(cast), resumo)).fetchone()
             if linha:
                 con.execute("""INSERT INTO auditoria (organizacao_id, ator, acao, alvo_tipo, alvo_id, dados)
                                VALUES (%s, 'Den: arquivo', 'gravacao.arquivada', 'sessao_do_bastion', %s, %s)""",

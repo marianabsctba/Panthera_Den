@@ -1,4 +1,4 @@
-"""Troca as senhas de servidor guardadas no cofre: por prazo, depois de cada uso e quando alguém pede.
+"""Troca as senhas de servidor e de banco guardadas no cofre: por prazo, depois de cada uso e quando alguém pede.
 
     DEN_ENV=/opt/panthera-den/.env python -m den_trabalhador.rotacionador
 
@@ -20,7 +20,7 @@ import time
 import paramiko
 from psycopg.types.json import Jsonb
 
-from den_trabalhador import bastion, cofre, comum, troca
+from den_trabalhador import bastion, cofre, comum, troca, troca_banco
 
 INTERVALO = 10
 TENTATIVAS = 5
@@ -61,11 +61,12 @@ def _auditar(con, item, acao, dados):
 
 def _explicar(erro):
     """O motivo da falha como a pessoa da console entende, com o que fazer."""
-    if isinstance(erro, paramiko.AuthenticationException):
+    if isinstance(erro, paramiko.AuthenticationException) or troca_banco.senha_recusada(erro):
         return "a senha do cofre não abre o servidor: grave a senha certa e peça a troca de novo"
     if isinstance(erro, troca.ServidorDesconhecido):
         return "a chave do servidor mudou ou não é a que o bastion conhece: confira o servidor antes de trocar"
-    if isinstance(erro, (TimeoutError, OSError, paramiko.SSHException)):
+    if isinstance(erro, (TimeoutError, OSError, paramiko.SSHException, troca_banco.psycopg.OperationalError,
+                         troca_banco.pymysql.err.OperationalError)):
         return f"não foi possível falar com o servidor: {erro}"[:400]
     return str(erro)[:400]
 
@@ -76,15 +77,29 @@ def executar(item, cofre_, portao):
     guardado = cofre_.ler(org, recurso)
     if not guardado or not guardado.get("senha"):
         return "não há senha gravada no cofre para este servidor"
-    conhecidas = troca.chaves_conhecidas(portao._pedir("GET", "/ssh/known-hosts").json(), item["alvo_host"], item["alvo_porta"])
-    if not conhecidas:
-        return "o bastion ainda não conhece a chave deste servidor: entre uma vez pelo bastion para ela ficar registrada"
+    destino = (item["alvo_host"], item["alvo_porta"], item["alvo_usuario"])
+    if item["alvo_protocolo"] == "ssh":
+        conhecidas = troca.chaves_conhecidas(portao._pedir("GET", "/ssh/known-hosts").json(), item["alvo_host"], item["alvo_porta"])
+        if not conhecidas:
+            return "o bastion ainda não conhece a chave deste servidor: entre uma vez pelo bastion para ela ficar registrada"
+
+        def abre(senha):
+            with troca.entrar(*destino, senha, conhecidas):
+                pass
+
+        def trocar(atual, nova):
+            troca.trocar(*destino, atual, nova, conhecidas)
+    else:
+        def abre(senha):
+            troca_banco.entrar(item["alvo_protocolo"], *destino, senha, item["alvo_banco"])
+
+        def trocar(atual, nova):
+            troca_banco.trocar(item["alvo_protocolo"], *destino, atual, nova, item["alvo_banco"])
     atual = guardado["senha"]
     # Sobrou uma troca pela metade? Se a senha "em troca" abre o servidor, ela já é a que vale.
     if guardado.get("senha_em_troca"):
         try:
-            with troca.entrar(item["alvo_host"], item["alvo_porta"], item["alvo_usuario"], guardado["senha_em_troca"], conhecidas):
-                pass
+            abre(guardado["senha_em_troca"])
             atual = guardado["senha_em_troca"]
             cofre_.guardar(org, recurso, atual)
         except Exception:
@@ -92,7 +107,7 @@ def executar(item, cofre_, portao):
     nova = troca.nova_senha()
     cofre_.guardar(org, recurso, atual, senha_em_troca=nova)
     try:
-        troca.trocar(item["alvo_host"], item["alvo_porta"], item["alvo_usuario"], atual, nova, conhecidas)
+        trocar(atual, nova)
     except Exception as erro:
         # Não trocou: a atual continua valendo e volta a ser a única no cofre.
         cofre_.guardar(org, recurso, atual)
@@ -107,7 +122,8 @@ def uma_volta(banco, cofre_, portao):
     feitas = 0
     while True:
         with banco.connection() as con, con.transaction():
-            item = con.execute("""SELECT x.id, x.organizacao_id, x.recurso_id, x.motivo, x.tentativas, r.alvo_host, r.alvo_porta, r.alvo_usuario, r.nome
+            item = con.execute("""SELECT x.id, x.organizacao_id, x.recurso_id, x.motivo, x.tentativas, r.alvo_host, r.alvo_porta, r.alvo_usuario,
+                                         r.alvo_protocolo, r.alvo_banco, r.nome
                                     FROM rotacoes x JOIN recursos r ON r.id = x.recurso_id
                                    WHERE x.estado = 'pendente' AND x.proxima_em <= now()
                                    ORDER BY x.proxima_em LIMIT 1 FOR UPDATE OF x SKIP LOCKED""").fetchone()

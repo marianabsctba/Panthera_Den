@@ -4,6 +4,7 @@ import gzip
 import hashlib
 import re
 import secrets
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -15,6 +16,10 @@ from den_api.nucleo import auditar, da_organizacao, exige
 rotas = APIRouter()
 PREFIXO = "den_"
 PORTA_SSH = 2232
+PORTAS = {"ssh": PORTA_SSH, "postgres": 55432, "mysql": 33306}
+# Bilhete de entrada: o tempo para começar a conexão (a sessão dura o que o acesso durar) e quantas conexões abre.
+MINUTOS_DO_BILHETE = 15
+USOS_DO_BILHETE = 5
 
 
 def _resumo(chave):
@@ -145,21 +150,26 @@ def gravacao_da_sessao(sessao_id: UUID, request: Request, sessao=Depends(exige(p
     """A gravação de terminal da sessão, para o player da console. Do arquivo do Den quando já foi arquivada,
     conferida contra o resumo gravado; do bastion enquanto ainda não foi. Quem assistiu fica na auditoria."""
     with da_organizacao(request, sessao) as con:
-        arquivo = con.execute("SELECT conteudo, resumo FROM gravacoes WHERE sessao_id = %s", (sessao_id,)).fetchone()
+        arquivo = con.execute("SELECT conteudo, resumo, formato FROM gravacoes WHERE sessao_id = %s", (sessao_id,)).fetchone()
     if arquivo:
-        conteudo = gzip.decompress(arquivo["conteudo"])
+        conteudo, formato = gzip.decompress(arquivo["conteudo"]), arquivo["formato"]
         if hashlib.sha256(conteudo).hexdigest() != arquivo["resumo"]:
             raise HTTPException(status_code=409, detail="A gravação arquivada não confere com o resumo gravado: ela foi alterada.")
     else:
-        if str(sessao_id) not in {s["id"] for s in _sessoes_da_organizacao(request, sessao)}:
+        recente = next((s for s in _sessoes_da_organizacao(request, sessao) if s["id"] == str(sessao_id)), None)
+        if not recente:
             raise HTTPException(status_code=404)
-        terminais = [g for g in request.app.state.bastion.gravacoes(sessao_id) if g["kind"] == "Terminal"]
-        if not terminais:
-            raise HTTPException(status_code=404, detail="Esta sessão não tem gravação de terminal.")
-        conteudo = request.app.state.bastion.gravacao_em_asciicast(terminais[0]["id"]).encode()
+        if recente["protocolo"] in ("PostgreSQL", "MySQL"):
+            formato, conteudo = "consultas-v1", request.app.state.bastion.consultas_da_sessao(str(sessao_id), recente["inicio"]).encode()
+        else:
+            terminais = [g for g in request.app.state.bastion.gravacoes(sessao_id) if g["kind"] == "Terminal"]
+            if not terminais:
+                raise HTTPException(status_code=404, detail="Esta sessão não tem gravação de terminal.")
+            formato, conteudo = "asciicast-v2", request.app.state.bastion.gravacao_em_asciicast(terminais[0]["id"]).encode()
     with da_organizacao(request, sessao) as con:
         auditar(con, request, sessao, "gravacao.assistida", "sessao_do_bastion", sessao_id, {"do_arquivo": bool(arquivo)})
-    return Response(conteudo, media_type="application/x-asciicast")
+    # Sessão de banco não tem tela: a gravação é a lista das consultas, uma por linha.
+    return Response(conteudo, media_type="application/x-asciicast" if formato == "asciicast-v2" else "application/x-ndjson")
 
 
 @rotas.post("/api/sessoes/{sessao_id}/encerrar")
@@ -174,12 +184,45 @@ def encerrar_sessao(sessao_id: UUID, request: Request, sessao=Depends(exige(perm
 
 @rotas.get("/api/meus-servidores")
 def meus_servidores(request: Request, sessao=Depends(exige(permissoes.VER_CATALOGO))):
-    """Os servidores que a pessoa pode acessar agora pelo bastion, com o que ela precisa para entrar."""
+    """Os servidores e bancos que a pessoa pode acessar agora pelo bastion, com o que ela precisa para entrar."""
     with da_organizacao(request, sessao) as con:
         servidores = con.execute(
-            """SELECT r.id AS recurso_id, r.nome, r.alvo_usuario, d.nome AS direito, d.privilegiado, c.expira_em
+            """SELECT r.id AS recurso_id, r.nome, r.alvo_usuario, r.alvo_protocolo AS protocolo, r.alvo_banco AS banco,
+                      d.nome AS direito, d.privilegiado, c.expira_em
                  FROM concessoes c JOIN direitos d ON d.id = c.direito_id JOIN recursos r ON r.id = d.recurso_id
                 WHERE c.identidade_id = %s AND c.revogada_em IS NULL AND (c.expira_em IS NULL OR c.expira_em > now())
                   AND r.alvo_host IS NOT NULL
                 ORDER BY r.nome""", (sessao["identidade_id"],)).fetchall()
-    return {"email": sessao["email"], "porta_ssh": PORTA_SSH, "servidores": servidores}
+    return {"email": sessao["email"], "porta_ssh": PORTA_SSH, "portas": PORTAS, "servidores": servidores}
+
+
+@rotas.post("/api/meus-servidores/{recurso_id}/bilhete", status_code=201)
+def bilhete_de_entrada(recurso_id: UUID, request: Request, sessao=Depends(exige(permissoes.VER_CATALOGO))):
+    """Um bilhete para entrar num banco pelo bastion, para o cliente que não mostra o aviso de aprovação.
+
+    Quem pede já entrou na console com o autenticador, e o bilhete é dela: vale por pouco tempo, para poucas
+    conexões, só no alvo dela, e cai junto com o acesso. Aparece uma vez só.
+    """
+    if not request.app.state.bastion:
+        raise HTTPException(status_code=503, detail="O bastion não está configurado nesta instalação.")
+    with da_organizacao(request, sessao) as con:
+        acesso = con.execute(
+            """SELECT r.nome, r.alvo_protocolo, CASE WHEN bool_or(c.expira_em IS NULL) THEN NULL ELSE max(c.expira_em) END AS expira_em
+                 FROM concessoes c JOIN direitos d ON d.id = c.direito_id JOIN recursos r ON r.id = d.recurso_id
+                WHERE c.identidade_id = %s AND r.id = %s AND c.revogada_em IS NULL AND (c.expira_em IS NULL OR c.expira_em > now())
+                GROUP BY r.nome, r.alvo_protocolo""", (sessao["identidade_id"], recurso_id)).fetchone()
+        if not acesso:
+            raise HTTPException(status_code=404, detail="Você não tem acesso liberado a este recurso agora.")
+        if acesso["alvo_protocolo"] not in ("postgres", "mysql"):
+            raise HTTPException(status_code=422, detail="Bilhete é para banco. No servidor, entre por SSH e aprove aqui.")
+        vence = datetime.now(UTC) + timedelta(minutes=MINUTOS_DO_BILHETE)
+        if acesso["expira_em"]:
+            vence = min(vence, acesso["expira_em"])
+        try:
+            segredo = request.app.state.bastion.emitir_bilhete(sessao["email"], recurso_id, vence.isoformat(), USOS_DO_BILHETE,
+                                                               f"Den: {sessao['nome']}")
+        except Exception:
+            raise HTTPException(status_code=503, detail="O bastion não emitiu o bilhete. Tente de novo em instantes.") from None
+        auditar(con, request, sessao, "bastion.bilhete", "recurso", recurso_id,
+                {"recurso": acesso["nome"], "vence_em": vence.isoformat(), "usos": USOS_DO_BILHETE})
+    return {"usuario": f"ticket-{segredo}", "vence_em": vence, "usos": USOS_DO_BILHETE, "porta": PORTAS[acesso["alvo_protocolo"]]}

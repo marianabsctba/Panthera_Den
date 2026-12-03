@@ -56,6 +56,9 @@ def secao_http(m):
     return s
 texto = re.sub(r"^http:\n(?:  .*\n)+", secao_http, texto, count=1, flags=re.M)
 texto = re.sub(r"^  retention: .*$", "  retention: 30days", texto, count=1, flags=re.M)
+# Bancos atrás do bastion: PostgreSQL na 55432 e MySQL na 33306.
+for protocolo in ("postgres", "mysql"):
+    texto = re.sub(rf"^({protocolo}:\n  enable: )false", r"\1true", texto, count=1, flags=re.M)
 open(caminho + ".novo", "w", encoding="utf-8").write(texto)
 PY
 

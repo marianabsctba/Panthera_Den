@@ -2,11 +2,12 @@ import { Alert, Button, Code, CopyButton, Group, Stack, Text } from "@mantine/co
 import { IconPlugConnected, IconTerminal2 } from "@tabler/icons-react";
 import { useCallback, useEffect, useState } from "react";
 
-import { useDados } from "../api";
-import { Cabecalho, Carregando, Painel, Privilegiado, Tabela } from "../componentes";
-import { falta } from "../formato";
+import { detalhe, enviar, useDados } from "../api";
+import { Cabecalho, Carregando, Painel, Privilegiado, SegredoUmaVez, Tabela } from "../componentes";
+import { PROTOCOLOS, comandoDeEntrada, falta, quando } from "../formato";
 
-interface Servidor { recurso_id: string; nome: string; alvo_usuario: string; direito: string; privilegiado: boolean; expira_em: string | null }
+interface Servidor { recurso_id: string; nome: string; alvo_usuario: string; protocolo: string; banco: string | null; direito: string; privilegiado: boolean; expira_em: string | null }
+interface Bilhete { usuario: string; vence_em: string; usos: number; porta: number }
 interface PedidoDoSsh { id: string; protocol: string; address?: string; started: string; identification_string: string }
 
 // A API do bastion responde no mesmo endereço do Den, pela borda: o navegador fala com ela como fala com a console.
@@ -56,12 +57,12 @@ function Aprovacoes() {
   if (!conectado) {
     return (
       <Group justify="space-between">
-        <Text size="sm">Para aprovar suas entradas por SSH, ligue este navegador ao bastion. Você não precisa digitar nada.</Text>
+        <Text size="sm">Para aprovar suas entradas por SSH e PostgreSQL, ligue este navegador ao bastion. Você não precisa digitar nada.</Text>
         <Button variant="filled" leftSection={<IconPlugConnected size={16} />} onClick={conectarAoBastion}>Ligar ao bastion</Button>
       </Group>
     );
   }
-  if (!pedidos.length) return <Text size="sm" c="dimmed">Nenhuma entrada esperando você. Quando abrir o SSH, a aprovação aparece aqui.</Text>;
+  if (!pedidos.length) return <Text size="sm" c="dimmed">Nenhuma entrada esperando você. Quando abrir o SSH ou o psql, a aprovação aparece aqui.</Text>;
   return (
     <Stack>
       {pedidos.map((p) => (
@@ -85,11 +86,22 @@ function Aprovacoes() {
 }
 
 export function Servidores() {
-  const { dados, erro } = useDados<{ email: string; porta_ssh: number; servidores: Servidor[] }>("/api/meus-servidores");
-  const comando = (s: Servidor) => `ssh -p ${dados!.porta_ssh} "${dados!.email}:den-${s.recurso_id}"@${window.location.hostname}`;
+  const { dados, erro } = useDados<{ email: string; servidores: Servidor[] }>("/api/meus-servidores");
+  const [bilhete, setBilhete] = useState<Bilhete | null>(null);
+  const [falha, setFalha] = useState<string | null>(null);
+  const comando = (s: Servidor) => comandoDeEntrada(s.protocolo, dados!.email, s.recurso_id, s.banco);
+  const pedirBilhete = async (s: Servidor) => {
+    setFalha(null);
+    const r = await enviar(`/api/meus-servidores/${s.recurso_id}/bilhete`);
+    if (!r.ok) {
+      setFalha(await detalhe(r));
+      return;
+    }
+    setBilhete(await r.json());
+  };
   return (
     <>
-      <Cabecalho titulo="Meus servidores" ajuda="Os servidores que você pode acessar agora, e as entradas por SSH esperando a sua aprovação. A sessão é gravada." />
+      <Cabecalho titulo="Meus servidores" ajuda="Os servidores e bancos que você pode acessar agora, e as entradas esperando a sua aprovação. A sessão é gravada." />
       <Stack>
         <Painel titulo="Aprovação de entrada">
           <Aprovacoes />
@@ -98,18 +110,22 @@ export function Servidores() {
           {!dados ? <Carregando erro={erro} /> : (
             <Tabela linhas={dados.servidores} chave={(s) => s.recurso_id + s.direito} vazio="Nenhum servidor liberado agora. Peça acesso em Pedidos e concessões." colunas={[
               { titulo: "Servidor", celula: (s) => <Stack gap={4} align="flex-start"><Text size="sm">{s.nome}</Text>{s.privilegiado && <Privilegiado />}</Stack> },
-              { titulo: "Como", celula: (s) => <Text size="sm" className="mono">{s.alvo_usuario}</Text> },
+              { titulo: "Como", celula: (s) => <Stack gap={2}><Text size="sm" className="mono">{s.alvo_usuario}</Text><Text size="xs" c="dimmed">{PROTOCOLOS[s.protocolo]}</Text></Stack> },
               { titulo: "Vence", celula: (s) => <Text size="sm">{falta(s.expira_em)}</Text> },
               { titulo: "Para entrar", celula: (s) => (
                 <Group gap="xs" wrap="nowrap">
                   <Code className="mono">{comando(s)}</Code>
                   <CopyButton value={comando(s)}>{({ copied, copy }) => <Button size="xs" miw={80} style={{ flexShrink: 0 }} onClick={copy}>{copied ? "Copiado" : "Copiar"}</Button>}</CopyButton>
+                  {s.protocolo !== "ssh" && <Button size="xs" variant="light" style={{ flexShrink: 0 }} onClick={() => pedirBilhete(s)}>Gerar bilhete</Button>}
                 </Group>
               ) },
             ]} />
           )}
+          {falha && <Alert color="red" variant="light" mt="sm" p="xs"><Text size="sm">{falha}</Text></Alert>}
         </Painel>
       </Stack>
+      <SegredoUmaVez titulo="Bilhete de entrada" segredo={bilhete?.usuario ?? null} aoFechar={() => setBilhete(null)}
+        explicacao={bilhete ? `Use como usuário no cliente do banco (porta ${bilhete.porta}), sem senha. Vale até ${quando(bilhete.vence_em)} e para ${bilhete.usos} conexões, só para você. Ele aparece uma vez só.` : ""} />
     </>
   );
 }

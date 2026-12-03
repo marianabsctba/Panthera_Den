@@ -167,11 +167,17 @@ def mudar_estado(identidade_id: UUID, dados: NovoEstado, request: Request, sessa
 class NovoRecurso(BaseModel):
     tipo: Literal["aplicacao", "servidor", "banco", "nuvem", "rede"]
     nome: str = Field(min_length=1, max_length=200)
-    # Servidor atrás do bastion: onde ele está e com que usuário o bastion entra.
+    # Servidor ou banco atrás do bastion: onde ele está e com que usuário o bastion entra.
     alvo_host: str | None = Field(default=None, max_length=253, pattern=r"^[A-Za-z0-9.:_-]+$")
     alvo_porta: int | None = Field(default=None, ge=1, le=65535)
     alvo_usuario: str | None = Field(default=None, max_length=64, pattern=r"^[A-Za-z0-9._-]+$")
+    # Servidor entra por SSH; banco, por PostgreSQL ou MySQL. Sem escolher, servidor é SSH.
+    alvo_protocolo: Literal["ssh", "postgres", "mysql"] | None = None
+    alvo_banco: str | None = Field(default=None, max_length=63, pattern=r"^[A-Za-z0-9_$-]+$")
+    # O bastion confere o certificado TLS do banco. Desligar só para banco com certificado próprio.
+    alvo_conferir_certificado: bool = True
     # "chave": o bastion entra com a chave própria. "senha": a senha vai para o cofre e o bastion a busca lá.
+    # Banco é sempre por senha.
     alvo_autenticacao: Literal["chave", "senha"] = "chave"
     # Senha no cofre é trocada sozinha: a cada tantos dias (nenhum para não trocar por prazo) e depois de cada uso.
     rotacao_dias: int | None = Field(default=30, ge=1, le=365)
@@ -198,6 +204,7 @@ class NovoDireito(BaseModel):
 def listar_recursos(request: Request, sessao=Depends(exige(permissoes.VER_CATALOGO))):
     with da_organizacao(request, sessao) as con:
         recursos = con.execute("""SELECT r.id, r.tipo, r.nome, r.criado_em, r.alvo_host, r.alvo_porta, r.alvo_usuario, r.alvo_autenticacao,
+                                         r.alvo_protocolo, r.alvo_banco, r.alvo_conferir_certificado,
                                          r.credencial_gravada_em, r.credencial_trocada_em, r.rotacao_dias, r.rotacionar_apos_uso,
                                          u.estado AS ultima_troca, u.erro AS erro_da_ultima_troca, u.pedida_em AS ultima_troca_em
                                     FROM recursos r
@@ -220,24 +227,37 @@ def criar_recurso(dados: NovoRecurso, request: Request, sessao=Depends(exige(per
     alvo = (dados.alvo_host, dados.alvo_porta, dados.alvo_usuario)
     if any(alvo) and not all(alvo):
         raise HTTPException(status_code=422, detail="Para usar o bastion, informe endereço, porta e usuário do servidor.")
-    if any(alvo) and dados.tipo != "servidor":
-        raise HTTPException(status_code=422, detail="Só servidor fica atrás do bastion.")
+    protocolo = None
+    if all(alvo):
+        protocolo = dados.alvo_protocolo or ("ssh" if dados.tipo == "servidor" else None)
+        if dados.tipo == "servidor" and protocolo != "ssh":
+            raise HTTPException(status_code=422, detail="Servidor entra pelo bastion por SSH.")
+        if dados.tipo == "banco" and protocolo not in ("postgres", "mysql"):
+            raise HTTPException(status_code=422, detail="Escolha se o banco é PostgreSQL ou MySQL.")
+        if dados.tipo not in ("servidor", "banco"):
+            raise HTTPException(status_code=422, detail="Só servidor e banco ficam atrás do bastion.")
+        if dados.tipo == "banco" and dados.alvo_autenticacao != "senha":
+            raise HTTPException(status_code=422, detail="Banco entra com a senha do cofre: o bastion não tem chave para ele.")
+    elif dados.alvo_protocolo or dados.alvo_banco:
+        raise HTTPException(status_code=422, detail="Para usar o bastion, informe endereço, porta e usuário.")
     if dados.alvo_autenticacao == "senha" and not all(alvo):
-        raise HTTPException(status_code=422, detail="Senha no cofre só vale para servidor atrás do bastion.")
+        raise HTTPException(status_code=422, detail="Senha no cofre só vale para servidor ou banco atrás do bastion.")
     with da_organizacao(request, sessao) as con:
         try:
             with con.transaction():
                 linha = con.execute(
                     """INSERT INTO recursos (organizacao_id, tipo, nome, alvo_host, alvo_porta, alvo_usuario, alvo_autenticacao,
-                                             rotacao_dias, rotacionar_apos_uso)
-                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id""",
+                                             alvo_protocolo, alvo_banco, alvo_conferir_certificado, rotacao_dias, rotacionar_apos_uso)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id""",
                     (sessao["organizacao_id"], dados.tipo, dados.nome.strip(), *alvo, dados.alvo_autenticacao,
+                     protocolo, dados.alvo_banco if protocolo in ("postgres", "mysql") else None, dados.alvo_conferir_certificado,
                      dados.rotacao_dias, dados.rotacionar_apos_uso)).fetchone()
         except psycopg.errors.UniqueViolation:
             raise HTTPException(status_code=409, detail="Já existe um recurso com este nome.") from None
         auditar(con, request, sessao, "recurso.criado", "recurso", linha["id"],
                 {"tipo": dados.tipo, "nome": dados.nome, "bastion": f"{dados.alvo_usuario}@{dados.alvo_host}:{dados.alvo_porta}" if all(alvo) else None,
-                 "autenticacao": dados.alvo_autenticacao if all(alvo) else None})
+                 "protocolo": protocolo, "autenticacao": dados.alvo_autenticacao if all(alvo) else None,
+                 **({} if dados.alvo_conferir_certificado else {"sem_conferir_certificado": True})})
     return linha
 
 
