@@ -32,6 +32,7 @@ O Den guarda quem existe em cada organização, o que cada um pode pedir, quem a
 - Retirada de senha com controle duplo, para quando o bastion não serve (console física, emergência): quem tem acesso ao recurso pede com motivo, outra pessoa aprova, a senha fica com uma pessoa por vez e pelo tempo aprovado, some da tela em 30 segundos, cada vez que aparece fica na auditoria, e o Den a troca quando volta, quando o prazo vence ou quando a administração encerra a retirada. Enquanto ela está com alguém, a rotação espera.
 - Segredos para aplicações e CI/CD, na tela **Aplicações e CI/CD**: o segredo é um recurso do catálogo, com o valor no cofre, e quem pode ler segue o mesmo caminho de qualquer acesso (pedido, aprovação, prazo, revisão). A aplicação se apresenta com uma credencial de máquina, ou o pipeline (GitHub Actions, GitLab, qualquer OIDC) troca o token de identidade dele por um token de 15 minutos do Den, sem nenhum segredo guardado no CI. Cada leitura fica na auditoria, e revogar o acesso, a credencial ou suspender a máquina corta na hora.
 - Análise de sessão em tempo real, na tela **Análise de sessão**: o Den acompanha as sessões do bastion enquanto acontecem (o que aparece no terminal, as consultas ao banco, as chamadas ao cluster) e aplica regras de risco. Vêm regras de fábrica (apagar a raiz, shell reverso, apagar o histórico, ler /etc/shadow, DROP TABLE, DELETE sem WHERE, ligação a cluster-admin, entre outras), e a organização desliga as que não servem e cria as dela. A regra decide: alertar, derrubar a sessão na hora, ou derrubar e revogar o acesso. Os alertas aparecem na sessão, com o momento na gravação, no panorama e na auditoria.
+- Integrações, na tela **Integrações**: a trilha de auditoria inteira vai para o SIEM da organização (syslog com CEF, por TCP e TLS; HTTP em JSON ou no coletor do Splunk; webhook assinado), na ordem e sem perder nada, com o resumo de cada evento para conferir a cadeia. Com o Jira ou o ServiceNow ligado, a organização pode exigir chamado aberto nos pedidos (privilegiados ou todos): o Den confere o chamado antes de aceitar, e escreve nele o pedido, a decisão, a concessão, a revogação e os alertas de sessão.
 - Gravações arquivadas no Den para sempre, com o resumo na trilha de auditoria: o bastion apaga as dele, o Den não.
 - O acesso aprovado vira um papel com validade no bastion, que corta sozinho no vencimento.
 - SSH só abre depois de a pessoa aprovar no navegador, já logada com autenticador. A aprovação é na tela **Meus servidores** do Den, com o código de segurança que o terminal mostra; o bastion não tem tela própria para quem usa.
@@ -108,15 +109,16 @@ sudo bash testes/rodar.sh testes/fase0/testar_base.py testes/fase1/testar_acesso
   testes/fase1/testar_rotacao.py testes/fase1/testar_bancos.py \
   testes/fase1/testar_rdp_kubernetes.py testes/fase1/testar_descoberta.py \
   testes/fase1/testar_retirada.py \
-  testes/fase1/testar_segredos.py testes/fase1/testar_analise.py testes/fase2/testar_governanca.py
+  testes/fase1/testar_segredos.py testes/fase1/testar_analise.py testes/fase1/testar_integracoes.py \
+  testes/fase2/testar_governanca.py
 ```
 
-O `infra/laboratorio.sh` sobe um servidor SSH de laboratório em `127.0.0.1:2242`, já conhecido pelo bastion, bancos PostgreSQL (`5462`) e MySQL (`3316`), uma área de trabalho Linux por RDP (`23389`) e um cluster k3s (`16443`), para experimentar o acesso privilegiado sem mexer em nada de verdade. O teste do RDP usa o cliente FreeRDP numa tela virtual (`apt install freerdp3-x11 xvfb`).
+O `infra/laboratorio.sh` sobe um servidor SSH de laboratório em `127.0.0.1:2242`, já conhecido pelo bastion, bancos PostgreSQL (`5462`) e MySQL (`3316`), uma área de trabalho Linux por RDP (`23389`) e um cluster k3s (`16443`) e os sistemas de fora imitados (Jira, ServiceNow, Splunk, webhook e syslog em `18080` e `11514`), para experimentar o acesso privilegiado sem mexer em nada de verdade. O teste do RDP usa o cliente FreeRDP numa tela virtual (`apt install freerdp3-x11 xvfb`).
 
 | Pasta | O que cobre |
 |---|---|
 | `testes/fase0` | entrada pelo provedor, isolamento, perfis, pedidos, motor de autorização, vencimento, desligamento e auditoria |
-| `testes/fase1` | contas no provedor, autenticador obrigatório, chaves de API, acesso privilegiado pelo bastion, senhas no cofre e a rotação delas, bancos PostgreSQL e MySQL, área de trabalho remota e Kubernetes pelo bastion, a descoberta de contas privilegiadas, a retirada de senha com controle duplo, os segredos para aplicações e CI/CD, a análise de sessão em tempo real, e uma sessão SSH de verdade, do pedido à gravação arquivada |
+| `testes/fase1` | contas no provedor, autenticador obrigatório, chaves de API, acesso privilegiado pelo bastion, senhas no cofre e a rotação delas, bancos PostgreSQL e MySQL, área de trabalho remota e Kubernetes pelo bastion, a descoberta de contas privilegiadas, a retirada de senha com controle duplo, os segredos para aplicações e CI/CD, a análise de sessão em tempo real, as integrações com SIEM, Jira e ServiceNow, e uma sessão SSH de verdade, do pedido à gravação arquivada |
 | `testes/fase2` | papéis, entrada e mudança de área, segregação de funções e revisões de acesso |
 
 A console fica em `web/`. Para mexer nela com recarga automática:

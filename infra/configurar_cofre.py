@@ -24,9 +24,11 @@ POLITICAS = {
     "den-rotacao": 'path "den/data/*" { capabilities = ["read", "create", "update"] }\n',
     # A leitura de segredos de aplicação só alcança a pasta deles: nunca a senha de um servidor.
     "den-segredos": 'path "den/data/apps/*" { capabilities = ["read"] }\n',
+    # As credenciais das integrações (SIEM, Jira, ServiceNow): a API confere o chamado e o integrador entrega.
+    "den-integracoes": 'path "den/data/integracoes/*" { capabilities = ["read"] }\n',
 }
-PAPEIS = {"den-api": "den-escrita", "den-bastion": "den-leitura", "den-rotacao": "den-rotacao", "den-descoberta": "den-leitura", "den-retirada": "den-leitura", "den-segredos": "den-segredos"}
-SUFIXOS = {"den-api": "API", "den-bastion": "BASTION", "den-rotacao": "ROTACAO", "den-descoberta": "DESCOBERTA", "den-retirada": "RETIRADA", "den-segredos": "SEGREDOS"}
+PAPEIS = {"den-api": "den-escrita", "den-bastion": "den-leitura", "den-rotacao": "den-rotacao", "den-descoberta": "den-leitura", "den-retirada": "den-leitura", "den-segredos": "den-segredos", "den-integracoes": "den-integracoes"}
+SUFIXOS = {"den-api": "API", "den-bastion": "BASTION", "den-rotacao": "ROTACAO", "den-descoberta": "DESCOBERTA", "den-retirada": "RETIRADA", "den-segredos": "SEGREDOS", "den-integracoes": "INTEGRACOES"}
 
 
 def ler_env(caminho):

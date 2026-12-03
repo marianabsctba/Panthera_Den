@@ -1,4 +1,4 @@
-import { Alert, Button, Group, Modal, NumberInput, SegmentedControl, Select, Stack, Tabs, Text, Textarea } from "@mantine/core";
+import { Alert, Button, Group, Modal, NumberInput, SegmentedControl, Select, Stack, Tabs, Text, TextInput, Textarea } from "@mantine/core";
 import { useState } from "react";
 
 import { detalhe, enviar, useDados, useEu, usePode } from "../api";
@@ -9,6 +9,7 @@ import type { Identidade } from "./Identidades";
 
 interface Pedido {
   id: string; estado: string; motivo: string; criado_em: string; decidido_em: string | null; motivo_da_decisao: string | null; horas: number | null;
+  chamado: string | null; chamado_conferido: { sistema: string; titulo: string | null; situacao: string | null } | null;
   identidade_id: string; identidade: string; tipo_da_identidade: string; dono_id: string | null; solicitante_id: string; solicitante: string;
   decidido_por: string | null; direito: string; privilegiado: boolean; recurso: string;
 }
@@ -27,6 +28,7 @@ function NovoPedido({ aberto, aoFechar, aoPedir }: { aberto: boolean; aoFechar: 
   const [para, setPara] = useState<string | null>(null);
   const [motivo, setMotivo] = useState("");
   const [horas, setHoras] = useState<number | string>("");
+  const [chamado, setChamado] = useState("");
   const [erro, setErro] = useState<string | null>(null);
   // A chave muda a cada formulário novo: clicar duas vezes no mesmo pedido não pede duas vezes.
   const [chave, setChave] = useState(() => crypto.randomUUID());
@@ -38,7 +40,8 @@ function NovoPedido({ aberto, aoFechar, aoPedir }: { aberto: boolean; aoFechar: 
 
   const pedir = async () => {
     setErro(null);
-    const r = await enviar("/api/pedidos", { direito_id: direito, identidade_id: para ?? eu.identidade_id, motivo, horas: Number(horas) || null }, { "Idempotency-Key": chave });
+    const r = await enviar("/api/pedidos", { direito_id: direito, identidade_id: para ?? eu.identidade_id, motivo, horas: Number(horas) || null,
+      chamado: chamado.trim() || null }, { "Idempotency-Key": chave });
     if (!r.ok) {
       setErro(await detalhe(r));
       return;
@@ -58,6 +61,8 @@ function NovoPedido({ aberto, aoFechar, aoPedir }: { aberto: boolean; aoFechar: 
         <NumberInput label="Por quantas horas" min={1} max={escolhido?.horas_maximas ?? 9600} value={horas} onChange={setHoras}
           description={escolhido?.horas_maximas ? `No máximo ${escolhido.horas_maximas} horas` : "Vazio para sem prazo"} />
         <Textarea label="Motivo" description="Quem decide lê isto" value={motivo} onChange={(e) => setMotivo(e.currentTarget.value)} required />
+        <TextInput label="Chamado" description="O número no Jira ou no ServiceNow (CHG0012345, OPS-123). O Den confere se está aberto." placeholder="opcional, a não ser que a organização exija"
+          value={chamado} onChange={(e) => setChamado(e.currentTarget.value)} />
         {erro && <Alert color="red" variant="light" p="xs"><Text size="sm">{erro}</Text></Alert>}
         <Group justify="flex-end">
           <Button variant="subtle" color="gray" onClick={aoFechar}>Cancelar</Button>
@@ -87,6 +92,7 @@ function Decisao({ pedido, aprovar, aoFechar, aoDecidir }: { pedido: Pedido | nu
         <Stack>
           <Text size="sm"><b>{pedido.identidade}</b> quer <b>{pedido.direito}</b> em <b>{pedido.recurso}</b>{pedido.horas ? ` por ${pedido.horas} h` : ", sem prazo"}.</Text>
           <Text size="sm" c="dimmed">“{pedido.motivo}”, pedido por {pedido.solicitante}.</Text>
+          {pedido.chamado && <Text size="sm">Chamado <b className="mono">{pedido.chamado}</b>{pedido.chamado_conferido ? `: ${pedido.chamado_conferido.titulo ?? ""} (${pedido.chamado_conferido.situacao ?? "aberto"}, conferido no ${pedido.chamado_conferido.sistema})` : " (não conferido)"}</Text>}
           <Textarea label={aprovar ? "Observação" : "Motivo"} required={!aprovar} value={motivo} onChange={(e) => setMotivo(e.currentTarget.value)} />
           {erro && <Alert color="red" variant="light" p="xs"><Text size="sm">{erro}</Text></Alert>}
           <Group justify="flex-end">
@@ -146,7 +152,7 @@ function Pedidos({ versao }: { versao: number }) {
           { titulo: "Para", celula: (p) => <><Text size="sm">{p.identidade}</Text><Text size="xs" c="dimmed">{TIPOS[p.tipo_da_identidade]}</Text></> },
           { titulo: "Acesso", celula: (p) => <Group gap={6} wrap="nowrap"><Text size="sm">{p.direito} · {p.recurso}</Text>{p.privilegiado && <Privilegiado />}</Group> },
           { titulo: "Prazo", celula: (p) => <Text size="sm" c="dimmed">{p.horas ? `${p.horas} h` : "sem prazo"}</Text> },
-          { titulo: "Motivo", celula: (p) => <Text size="sm" lineClamp={2}>{p.motivo}</Text> },
+          { titulo: "Motivo", celula: (p) => <Stack gap={2}><Text size="sm" lineClamp={2}>{p.motivo}</Text>{p.chamado && <Text size="xs" c="dimmed" className="mono">{p.chamado}</Text>}</Stack> },
           { titulo: "Pedido por", celula: (p) => <Text size="sm">{p.solicitante}</Text> },
           { titulo: "Quando", celula: (p) => <Data valor={p.criado_em} /> },
           { titulo: "Estado", celula: (p) => <Estado tipo={p.estado}>{ESTADOS_DO_PEDIDO[p.estado]}{p.decidido_por ? ` por ${p.decidido_por}` : ""}</Estado> },

@@ -9,6 +9,7 @@
 #   MySQL       127.0.0.1:3316   usuário den_dba   banco loja
 #   RDP         127.0.0.1:23389  usuário ubuntu    área de trabalho Linux (xrdp)
 #   Kubernetes  127.0.0.1:16443  conta de serviço kube-system/den-admin (k3s)
+#   De fora     127.0.0.1:18080  Jira, ServiceNow, Splunk HEC, coletor JSON e webhook; syslog TCP na 11514
 #
 # As senhas e o token ficam em /opt/panthera-den/laboratorio.txt, só para o root. Não use em produção.
 set -euo pipefail
@@ -19,7 +20,7 @@ API="https://127.0.0.1:8889/@warpgate/admin/api"
 bastion() { curl -fsSk -H "X-Warpgate-Token: $(valor DEN_BASTION_CHAVE)" -H "Content-Type: application/json" "$@"; }
 
 if [ "${1:-}" = "--parar" ]; then
-  docker rm -f den-laboratorio den-lab-postgres den-lab-mysql den-lab-rdp den-lab-k3s >/dev/null 2>&1 || true
+  docker rm -f den-laboratorio den-lab-postgres den-lab-mysql den-lab-rdp den-lab-k3s den-lab-externos >/dev/null 2>&1 || true
   exit 0
 fi
 
@@ -95,6 +96,19 @@ for _ in $(seq 1 90); do
     && docker exec den-lab-mysql mysqladmin ping -h 127.0.0.1 -u den_dba -p"$SENHA_MY" --silent >/dev/null 2>&1 && break
   sleep 2
 done
+# Os sistemas de fora (Jira, ServiceNow, Splunk, webhook e syslog), imitados no pedaço que o Den usa.
+TOKEN_EXT="$(sorteio)"
+docker rm -f den-lab-externos >/dev/null 2>&1 || true
+docker run -d --name den-lab-externos --restart unless-stopped -p 127.0.0.1:18080:8080 -p 127.0.0.1:11514:1514 \
+  -e LAB_USUARIO=den -e LAB_TOKEN="$TOKEN_EXT" -v "$(cd "$(dirname "$0")" && pwd)/laboratorio_externos.py:/externos.py:ro" \
+  python:3.12-alpine python3 -u /externos.py >/dev/null
+cat >>"$DESTINO/laboratorio.txt" <<TXT
+
+Sistemas de fora: http://127.0.0.1:18080 (Jira, ServiceNow, Splunk HEC em /services/collector/event, coletor JSON, webhook)
+e syslog TCP em 127.0.0.1:11514. Usuário: den
+Token dos sistemas de fora: $TOKEN_EXT
+TXT
+
 # A descoberta de contas no MySQL precisa ler mysql.user, e é a conta do Den que entra.
 docker exec den-lab-mysql mysql -uroot -p"$RAIZ_MY" -e "GRANT SELECT ON mysql.user TO 'den_dba'@'%'" >/dev/null 2>&1
 echo "Laboratório: SSH em 2242, PostgreSQL em 5462, MySQL em 3316, RDP em 23389 e Kubernetes em 16443, todos em 127.0.0.1. Senhas em $DESTINO/laboratorio.txt"

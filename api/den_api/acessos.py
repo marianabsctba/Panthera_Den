@@ -10,9 +10,10 @@ from uuid import UUID
 
 import psycopg
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field
 
-from den_api import permissoes, segregacao
+from den_api import integracoes, permissoes, segregacao
 from den_api.nucleo import TAMANHO_DA_PAGINA, auditar, avisar_saida, chave_da_autorizacao, da_organizacao, exige
 
 rotas = APIRouter()
@@ -23,6 +24,8 @@ class NovoPedido(BaseModel):
     identidade_id: UUID | None = None
     motivo: str = Field(min_length=3, max_length=1000)
     horas: int | None = Field(default=None, ge=1, le=9600)
+    # O chamado no ITSM da organização (Jira, ServiceNow) que justifica o pedido.
+    chamado: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{2,40}$")
 
 
 class Decisao(BaseModel):
@@ -138,16 +141,18 @@ def pedir(dados: NovoPedido, request: Request, chave: str | None = Header(defaul
                        (para, direito["id"])).fetchone():
             raise HTTPException(status_code=409, detail="Este acesso já está concedido.")
         segregacao.barrar(con, para, [direito["id"]])
+        conferido = integracoes.conferir_chamado(con, request, dados.chamado, direito["privilegiado"])
         automatico = not direito["exige_aprovacao"]
         try:
             with con.transaction():
                 pedido = con.execute(
                     """INSERT INTO pedidos (organizacao_id, identidade_id, direito_id, solicitante_id, motivo, duracao, estado,
-                                            decidido_em, motivo_da_decisao, chave_de_idempotencia)
-                       VALUES (%s, %s, %s, %s, %s, %s, %s, CASE WHEN %s THEN now() END, %s, %s) RETURNING id, estado""",
+                                            decidido_em, motivo_da_decisao, chave_de_idempotencia, chamado, chamado_conferido)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, CASE WHEN %s THEN now() END, %s, %s, %s, %s) RETURNING id, estado""",
                     (sessao["organizacao_id"], para, direito["id"], sessao["identidade_id"], dados.motivo, duracao,
                      "aprovado" if automatico else "pendente", automatico,
-                     "aprovado pela regra do direito" if automatico else None, chave)).fetchone()
+                     "aprovado pela regra do direito" if automatico else None, chave, dados.chamado,
+                     Jsonb(conferido) if conferido else None)).fetchone()
         except psycopg.errors.UniqueViolation as erro:
             if "chave_de_idempotencia" in str(erro.diag.constraint_name or ""):
                 return con.execute("SELECT id, estado FROM pedidos WHERE chave_de_idempotencia = %s", (chave,)).fetchone()
@@ -155,6 +160,7 @@ def pedir(dados: NovoPedido, request: Request, chave: str | None = Header(defaul
         auditar(con, request, sessao, "pedido.criado", "pedido", pedido["id"], {
             "identidade_id": str(para), "direito_id": str(direito["id"]), "motivo": dados.motivo,
             "horas": int(duracao.total_seconds() // 3600) if duracao else None, "automatico": automatico,
+            **({"chamado": dados.chamado, "chamado_conferido": conferido} if dados.chamado else {}),
         })
         if automatico:
             conceder(con, request, sessao, pedido["id"], alvo, direito, duracao)
@@ -170,7 +176,7 @@ def listar_pedidos(request: Request, estado: str = "pendente", sessao=Depends(ex
         valores.append(estado)
     with da_organizacao(request, sessao) as con:
         return con.execute(f"""
-            SELECT p.id, p.estado, p.motivo, p.criado_em, p.decidido_em, p.motivo_da_decisao,
+            SELECT p.id, p.estado, p.motivo, p.criado_em, p.decidido_em, p.motivo_da_decisao, p.chamado, p.chamado_conferido,
                    (extract(epoch FROM p.duracao) / 3600)::int AS horas,
                    i.id AS identidade_id, i.nome AS identidade, i.tipo AS tipo_da_identidade, i.dono_id,
                    s.id AS solicitante_id, s.nome AS solicitante, a.nome AS decidido_por,

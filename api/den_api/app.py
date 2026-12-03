@@ -23,7 +23,8 @@ from psycopg_pool import ConnectionPool
 
 # Os clientes do motor, do bastion e do provedor são os mesmos que os trabalhadores usam.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "trabalhador"))
-from den_api import acessos, administracao, analise, catalogo, descoberta, entrada, governanca, integracao, maquinas, retirada  # noqa: E402
+from den_api import (acessos, administracao, analise, catalogo, descoberta, entrada, governanca, integracao, integracoes,  # noqa: E402
+                     maquinas, retirada)
 from den_api.nucleo import COOKIE, HORAS_DE_SESSAO, ler_env, origem, resumo_do_token  # noqa: E402
 from den_trabalhador import autorizacao, bastion, cofre, provedor  # noqa: E402
 
@@ -55,6 +56,7 @@ async def ciclo_de_vida(app):
     app.state.cofre = cofre.Cofre.do_env(valores) if valores.get("DEN_COFRE_API_SEGREDO") else None
     app.state.cofre_da_retirada = cofre.Cofre.da_retirada(valores) if valores.get("DEN_COFRE_RETIRADA_SEGREDO") else None
     app.state.cofre_dos_segredos = cofre.Cofre.dos_segredos(valores) if valores.get("DEN_COFRE_SEGREDOS_SEGREDO") else None
+    app.state.cofre_das_integracoes = cofre.Cofre.das_integracoes(valores) if valores.get("DEN_COFRE_INTEGRACOES_SEGREDO") else None
     # Sem a chave, nenhum token de máquina é aceito: um valor que ninguém conhece no lugar dela.
     app.state.chave_de_maquinas = valores.get("DEN_CHAVE_DE_MAQUINAS") or secrets.token_hex(32)
     yield
@@ -63,7 +65,7 @@ async def ciclo_de_vida(app):
 
 app = FastAPI(title="Panthera Den", description="Identidade, governança e acesso privilegiado. Powered by Mariana BS.",
               lifespan=ciclo_de_vida, docs_url=None, redoc_url=None, openapi_url=None)
-for modulo in (catalogo, acessos, administracao, integracao, governanca, descoberta, retirada, maquinas, analise):
+for modulo in (catalogo, acessos, administracao, integracao, governanca, descoberta, retirada, maquinas, analise, integracoes):
     app.include_router(modulo.rotas)
 
 

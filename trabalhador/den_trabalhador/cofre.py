@@ -13,6 +13,7 @@ BACKEND_NO_BASTION = "den-cofre"
 
 
 PASTA_DE_APLICACOES = "apps/"
+PASTA_DE_INTEGRACOES = "integracoes/"
 
 
 def caminho(organizacao_id, recurso_id, pasta=""):
@@ -47,6 +48,11 @@ class Cofre:
     def dos_segredos(cls, valores):
         """O login da leitura de segredos de aplicação: só lê, e só na pasta deles."""
         return cls(valores["DEN_COFRE_ENDERECO"], valores["DEN_COFRE_SEGREDOS_PAPEL"], valores["DEN_COFRE_SEGREDOS_SEGREDO"])
+
+    @classmethod
+    def das_integracoes(cls, valores):
+        """O login das integrações: só lê, e só a pasta das credenciais delas."""
+        return cls(valores["DEN_COFRE_ENDERECO"], valores["DEN_COFRE_INTEGRACOES_PAPEL"], valores["DEN_COFRE_INTEGRACOES_SEGREDO"])
 
     @classmethod
     def da_retirada(cls, valores):
