@@ -1,6 +1,7 @@
 import { Alert, Anchor, Button, Card, Center, Collapse, Image, Stack, Text, TextInput, Title } from "@mantine/core";
 import { useState } from "react";
 
+import { detalhe, enviar } from "./api";
 import { consulta, trocar } from "./rota";
 
 /** O provedor volta para a tela com o motivo da recusa no endereço: mostra uma vez e limpa. */
@@ -27,11 +28,35 @@ export function Moldura({ children }: { children: React.ReactNode }) {
   );
 }
 
+/** A conta da pessoa já existia antes do cadastro nesta organização: ela liga a conta com o código que a
+ * administração lhe entregou. Sem o código, ter a senha da conta não basta. */
+function Vincular() {
+  const [codigo, setCodigo] = useState("");
+  const [erro, setErro] = useState<string | null>(null);
+  const confirmar = async () => {
+    setErro(null);
+    const r = await enviar("/api/entrar/vincular", { codigo });
+    if (r.ok) window.location.assign("/");
+    else setErro(await detalhe(r));
+  };
+  return (
+    <Moldura>
+      <Text size="sm">A sua conta já existia antes de você entrar nesta organização. Para ligar a conta a ela, digite o código de vínculo que a administração da organização te passou.</Text>
+      <TextInput label="Código de vínculo" placeholder="XXXX-XXXX-XXXX-XXXX" className="mono" value={codigo} autoFocus
+        onChange={(e) => setCodigo(e.currentTarget.value.toUpperCase())} onKeyDown={(e) => { if (e.key === "Enter") confirmar(); }} />
+      {erro && <Alert color="red" variant="light" p="xs"><Text size="sm">{erro}</Text></Alert>}
+      <Button variant="filled" fullWidth disabled={codigo.replace(/[^A-Z0-9]/g, "").length < 16} onClick={confirmar}>Confirmar</Button>
+    </Moldura>
+  );
+}
+
 /** A senha, o autenticador e a passkey ficam no provedor de identidade: a console nunca vê nenhum deles. */
 export function Entrada() {
+  const [vincular] = useState(() => new URLSearchParams(consulta()).get("vincular") === "1");
   const [motivo] = useState(motivoDaVolta);
   const [outra, setOutra] = useState(false);
   const [apelido, setApelido] = useState("");
+  if (vincular) return <Vincular />;
   const entrar = () => {
     const org = apelido.trim().toLowerCase();
     window.location.assign(org ? `/api/entrar?organizacao=${encodeURIComponent(org)}` : "/api/entrar");

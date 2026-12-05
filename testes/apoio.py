@@ -110,8 +110,13 @@ def pessoa(org_id, nome, perfil, email=None):
     return nav
 
 
-def organizacao(apelido):
-    return banco.execute("INSERT INTO organizacoes (apelido, nome) VALUES (%s, %s) RETURNING id", (apelido, apelido.title())).fetchone()["id"]
+def organizacao(apelido, redes_do_bastion=("127.0.0.0/8",)):
+    """Organização de teste. Os servidores do laboratório moram nesta máquina: a plataforma libera o 127.0.0.0/8 para o
+    bastion entrar neles pela chave (migração 021), a não ser que o teste peça outra coisa."""
+    org = banco.execute("INSERT INTO organizacoes (apelido, nome) VALUES (%s, %s) RETURNING id", (apelido, apelido.title())).fetchone()["id"]
+    for rede in redes_do_bastion:
+        banco.execute("INSERT INTO redes_do_bastion (organizacao_id, rede, liberada_por) VALUES (%s, %s, 'teste')", (org, rede))
+    return org
 
 
 def api(nav, metodo, rota, **kwargs):

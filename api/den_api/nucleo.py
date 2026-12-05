@@ -28,6 +28,22 @@ def resumo_do_token(token):
     return hashlib.sha256(token.encode()).hexdigest()
 
 
+ALFABETO_DO_VINCULO = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+DIAS_DO_VINCULO = 7
+
+
+def codigo_de_vinculo():
+    """Para ligar uma conta do provedor que já existia a esta organização (migração 020). Quatro grupos de quatro, sem
+    letras que se confundem: 80 bits, cinco tentativas."""
+    import secrets
+    bruto = "".join(secrets.choice(ALFABETO_DO_VINCULO) for _ in range(16))
+    return "-".join(bruto[i:i + 4] for i in range(0, 16, 4))
+
+
+def resumo_do_vinculo(codigo):
+    return hashlib.sha256(codigo.strip().upper().replace(" ", "").encode()).hexdigest()
+
+
 def origem(request: Request):
     # Atrás da borda, o endereço de quem chamou vem no cabeçalho que só a borda escreve.
     if request.client and request.client.host in ("127.0.0.1", "::1"):

@@ -11,26 +11,29 @@ import logging
 import os
 import secrets
 import sys
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import quote
 
-from fastapi import FastAPI, Request, Response
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from psycopg.rows import dict_row
+from pydantic import BaseModel, Field
 from psycopg_pool import ConnectionPool
 
 # Os clientes do motor, do bastion e do provedor são os mesmos que os trabalhadores usam.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "trabalhador"))
 from den_api import (acessos, administracao, analise, catalogo, descoberta, entrada, epm, governanca, integracao, integracoes,  # noqa: E402
                      maquinas, retirada)
-from den_api.nucleo import COOKIE, HORAS_DE_SESSAO, ler_env, origem, resumo_do_token  # noqa: E402
-from den_trabalhador import autorizacao, bastion, cofre, comum, provedor  # noqa: E402
+from den_api.nucleo import COOKIE, HORAS_DE_SESSAO, ler_env, origem, resumo_do_token, resumo_do_vinculo  # noqa: E402
+from den_trabalhador import autorizacao, bastion, cofre, comum, destinos, provedor  # noqa: E402
 
 log = logging.getLogger("den_api")
 ESTATICO = Path(__file__).parent / "estatico"
 COOKIE_DA_ENTRADA = "den_entrada"
+COOKIE_DO_VINCULO = "den_vinculo"
 SEGURANCA = {
     "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
     "X-Content-Type-Options": "nosniff",
@@ -59,6 +62,7 @@ async def ciclo_de_vida(app):
     app.state.cofre_das_integracoes = cofre.Cofre.das_integracoes(valores) if valores.get("DEN_COFRE_INTEGRACOES_SEGREDO") else None
     # Sem a chave, nenhum token de máquina é aceito: um valor que ninguém conhece no lugar dela.
     app.state.chave_de_maquinas = valores.get("DEN_CHAVE_DE_MAQUINAS") or secrets.token_hex(32)
+    destinos.liberar(valores)
     # Cada processo da API diz ao banco que está vivo; a tela Instalação conta as cópias pela porta de cada uma.
     porta = next((sys.argv[i + 1] for i, a in enumerate(sys.argv[:-1]) if a == "--port"), "?")
     comum.bater(app.state.banco, "api", f"porta {porta}")
@@ -149,9 +153,44 @@ def retorno_da_entrada(request: Request, code: str = "", state: str = "", error:
         return _voltar_com_erro("Sua conta ainda não está liberada no Den. Peça a quem administra a sua organização.")
     if resultado == "escolher_organizacao":
         return _voltar_com_erro("Você está em mais de uma organização. Escreva o apelido dela para entrar.")
+    if resultado == "confirmar_vinculo":
+        # A conta já existia antes do cadastro nesta organização: falta o código de vínculo. Quem entrou fica guardado,
+        # cifrado, por 10 minutos, só para o passo do código.
+        resposta = RedirectResponse("/?vincular=1", status_code=303)
+        resposta.set_cookie(COOKIE_DO_VINCULO, request.app.state.provedor._cifrar(
+            {"s": sujeito, "e": email, "o": organizacao, "t": int(time.time())}), max_age=600, httponly=True,
+            secure=request.app.state.seguro, samesite="strict", path="/api/entrar")
+        resposta.delete_cookie(COOKIE_DA_ENTRADA, path="/api/entrar")
+        return resposta
     resposta = RedirectResponse("/", status_code=303)
     resposta.set_cookie(COOKIE, token, max_age=HORAS_DE_SESSAO * 3600, httponly=True, secure=request.app.state.seguro, samesite="lax")
     resposta.delete_cookie(COOKIE_DA_ENTRADA, path="/api/entrar")
+    return resposta
+
+
+class Vinculo(BaseModel):
+    codigo: str = Field(min_length=8, max_length=40)
+
+
+@app.post("/api/entrar/vincular")
+def vincular(dados: Vinculo, request: Request):
+    """O passo do código de vínculo, logo depois de entrar no provedor com uma conta que já existia."""
+    guardado = request.app.state.provedor._decifrar(request.cookies.get(COOKIE_DO_VINCULO, ""))
+    if not guardado or time.time() - guardado.get("t", 0) > 600:
+        raise HTTPException(status_code=403, detail="Entre de novo pelo provedor antes de digitar o código.")
+    token = secrets.token_urlsafe(32)
+    with request.app.state.banco.connection() as con:
+        resultado = con.execute("SELECT resultado FROM den_vincular(%s, %s, %s, %s, %s, %s, %s)",
+                                (guardado["s"], guardado["e"], guardado["o"], resumo_do_vinculo(dados.codigo), resumo_do_token(token),
+                                 HORAS_DE_SESSAO, origem(request))).fetchone()["resultado"]
+    if resultado != "aberta":
+        raise HTTPException(status_code=400 if resultado == "codigo_errado" else 403, detail={
+            "codigo_errado": "Código errado. Confira com quem administra a organização.",
+            "vencido": "Este código não vale mais (venceu ou errou cinco vezes). Peça outro a quem administra a organização.",
+        }.get(resultado, "Não há vínculo pendente para esta conta."))
+    resposta = Response(status_code=204)
+    resposta.set_cookie(COOKIE, token, max_age=HORAS_DE_SESSAO * 3600, httponly=True, secure=request.app.state.seguro, samesite="lax")
+    resposta.delete_cookie(COOKIE_DO_VINCULO, path="/api/entrar")
     return resposta
 
 

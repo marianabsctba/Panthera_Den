@@ -76,6 +76,10 @@ cat >"$DESTINO/Caddyfile" <<CADDY
   # A administração da borda fica numa porta só dela, para não disputar com outra borda na mesma máquina.
   admin 127.0.0.1:2039
   $REDIRECIONAR
+  # O nome no cabeçalho Host tem de ser o mesmo que o navegador pediu no TLS: outro nome não é atendido.
+  servers {
+    strict_sni_host on
+  }
 }
 
 $DOMINIO {
@@ -86,6 +90,10 @@ $DOMINIO {
   }
   # Do provedor de identidade, só o que o navegador precisa. O console de administração e o reino master
   # ficam fora da borda: só se chega a eles pela própria máquina. Em route, a ordem é a escrita.
+  # Nenhum pedido do Den passa de 2 MB: corpo maior é recusado aqui, antes de chegar à API.
+  request_body {
+    max_size 2MB
+  }
   route {
     # Do bastion, só a API que o navegador usa (login e aprovação do SSH). As telas dele, inclusive a de
     # administração, não existem para fora: qualquer endereço delas cai na tela Meus servidores do Den,
@@ -178,8 +186,11 @@ fi
 
 # O tema das telas do provedor vem sempre do código, e o provedor só o relê ao reiniciar.
 mkdir -p "$DESTINO/keycloak"
-rm -rf "$DESTINO/keycloak/temas"
-cp -r "$BASE/keycloak/temas" "$DESTINO/keycloak/temas"
+# A pasta do tema é montada no contêiner: ela fica (só o conteúdo é trocado). Apagar e recriar a pasta deixaria o
+# contêiner olhando para a antiga, vazia, e a tela de entrada voltaria às cores padrão do provedor.
+mkdir -p "$DESTINO/keycloak/temas/den"
+find "$DESTINO/keycloak/temas/den" -mindepth 1 -delete
+cp -r "$BASE/keycloak/temas/den/." "$DESTINO/keycloak/temas/den/"
 chown -R 1000:0 "$DESTINO/keycloak"
 RESUMO_DO_TEMA="$(find "$BASE/keycloak/temas" -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-64)"
 

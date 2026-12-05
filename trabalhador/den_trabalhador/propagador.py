@@ -16,7 +16,7 @@ import time
 import psycopg
 from psycopg.rows import dict_row
 
-from den_trabalhador import autorizacao, bastion, comum, provedor
+from den_trabalhador import autorizacao, bastion, comum, provedor, redes
 
 LOTE = 100
 ESPERA_MAXIMA = 300
@@ -26,7 +26,9 @@ parar = False
 
 def _pegar(con):
     return con.execute(f"""
-        SELECT id, tipo, chave, dados, tentativas FROM saida s
+        SELECT id, tipo, chave, dados, tentativas,
+               (SELECT array_agg(rb.rede::text) FROM redes_do_bastion rb WHERE rb.organizacao_id = s.organizacao_id) AS redes
+          FROM saida s
          WHERE concluida_em IS NULL AND proxima_em <= now()
            AND NOT EXISTS (SELECT 1 FROM saida a WHERE a.chave = s.chave AND a.concluida_em IS NULL AND a.id < s.id)
          ORDER BY id LIMIT {LOTE} FOR UPDATE SKIP LOCKED""").fetchall()
@@ -60,6 +62,10 @@ def _entregar_um(destinos, item):
         if not destinos.bastion:
             raise RuntimeError("bastion não configurado")
         if tipo == "bastion.conceder":
+            # Servidor pela chave do bastion (uma só na célula): só nas redes que a plataforma liberou a esta organização.
+            alvo = d["recurso"]
+            if alvo.get("autenticacao") != "senha" and (alvo.get("protocolo") or "ssh") == "ssh" and not redes.liberado(alvo["host"], item.get("redes")):
+                raise PermissionError(f"{alvo['host']} não está numa rede que a plataforma liberou para esta organização entrar pela chave do bastion")
             destinos.bastion.conceder(d["email"], d["recurso"], d["direito"], d["expira_em"])
         else:
             destinos.bastion.retirar(d["email"], d["recurso"]["id"], d["direito"]["id"])

@@ -1,10 +1,13 @@
 """Panorama, auditoria e organizações."""
 
+import ipaddress
 import logging
+from datetime import timedelta
 import os
 import re
 
 import httpx
+from uuid import UUID
 
 import psycopg
 from psycopg.types.json import Jsonb
@@ -12,7 +15,8 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from den_api import permissoes
-from den_api.nucleo import TAMANHO_DA_PAGINA, auditar, da_organizacao, exige, exige_plataforma, sessao_atual
+from den_api.nucleo import (DIAS_DO_VINCULO, TAMANHO_DA_PAGINA, auditar, codigo_de_vinculo, da_organizacao, exige, exige_plataforma,
+                             resumo_do_vinculo, sessao_atual)
 
 rotas = APIRouter()
 
@@ -87,7 +91,43 @@ class NovaOrganizacao(BaseModel):
 @rotas.get("/api/organizacoes")
 def listar_organizacoes(request: Request, sessao=Depends(exige_plataforma)):
     with da_organizacao(request, sessao) as con:
-        return con.execute("SELECT id, apelido, nome, celula, estado, criada_em FROM organizacoes ORDER BY nome").fetchall()
+        return con.execute("""SELECT o.id, o.apelido, o.nome, o.celula, o.estado, o.criada_em,
+                                     coalesce((SELECT array_agg(rb.rede::text ORDER BY rb.rede) FROM redes_do_bastion rb WHERE rb.organizacao_id = o.id), '{}') AS redes
+                                FROM organizacoes o ORDER BY o.nome""").fetchall()
+
+
+class Redes(BaseModel):
+    redes: list[str] = Field(max_length=50)
+
+
+@rotas.get("/api/organizacoes/{organizacao_id}/redes")
+def ver_redes(organizacao_id: UUID, request: Request, sessao=Depends(exige_plataforma)):
+    with da_organizacao(request, sessao) as con:
+        return [r["rede"] for r in con.execute("SELECT rede::text AS rede FROM redes_do_bastion WHERE organizacao_id = %s ORDER BY rede",
+                                                (organizacao_id,)).fetchall()]
+
+
+@rotas.put("/api/organizacoes/{organizacao_id}/redes")
+def mudar_redes(organizacao_id: UUID, dados: Redes, request: Request, sessao=Depends(exige_plataforma)):
+    """As redes em que a organização pode entrar pela chave do bastion (que é uma só na célula). A plataforma decide."""
+    try:
+        redes = sorted({str(ipaddress.ip_network(r.strip(), strict=False)) for r in dados.redes if r.strip()})
+    except ValueError as erro:
+        raise HTTPException(status_code=422, detail=f"Rede inválida: {erro}") from None
+    with da_organizacao(request, sessao) as con:
+        if not con.execute("SELECT 1 FROM organizacoes WHERE id = %s", (organizacao_id,)).fetchone():
+            raise HTTPException(status_code=404)
+        antes = [r["rede"] for r in con.execute("SELECT rede::text AS rede FROM redes_do_bastion WHERE organizacao_id = %s", (organizacao_id,))]
+        con.execute("DELETE FROM redes_do_bastion WHERE organizacao_id = %s", (organizacao_id,))
+        for rede in redes:
+            con.execute("INSERT INTO redes_do_bastion (organizacao_id, rede, liberada_por) VALUES (%s, %s, %s)", (organizacao_id, rede, sessao["nome"]))
+        # Fica na trilha da organização que ganhou ou perdeu a rede.
+        con.execute("SELECT set_config('den.organizacao', %s, true)", (str(organizacao_id),))
+        con.execute("""INSERT INTO auditoria (organizacao_id, ator, acao, alvo_tipo, alvo_id, dados)
+                       VALUES (%s, %s, 'bastion.redes_liberadas', 'organizacao', %s, %s)""",
+                    (organizacao_id, f"plataforma: {sessao['nome']}", str(organizacao_id), Jsonb({"antes": antes, "agora": redes})))
+        con.execute("SELECT set_config('den.organizacao', %s, true)", (str(sessao["organizacao_id"]),))
+    return {"redes": redes}
 
 
 @rotas.post("/api/organizacoes", status_code=201)
@@ -95,10 +135,13 @@ def criar_organizacao(dados: NovaOrganizacao, request: Request, sessao=Depends(e
     """A organização nasce com a primeira pessoa administradora. Ela entra pelo provedor com esse e-mail."""
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,38}[a-z0-9]", dados.apelido):
         raise HTTPException(status_code=422, detail="Use letras minúsculas, números e hífen no apelido.")
-    sujeito, senha = None, None
+    sujeito, senha, vinculo = None, None, None
     if request.app.state.provedor_admin:
         try:
             sujeito, senha = request.app.state.provedor_admin.criar_conta(dados.administrador_email, dados.administrador_nome)
+            # Conta que já existia: a pessoa liga a dela com o código (como em /api/identidades).
+            if senha is None:
+                sujeito, vinculo = None, codigo_de_vinculo()
         except Exception:
             logging.getLogger("den_api").exception("falha ao criar a conta no provedor")
             raise HTTPException(status_code=503, detail="O provedor de identidade não respondeu. Tente de novo em instantes.") from None
@@ -113,14 +156,16 @@ def criar_organizacao(dados: NovaOrganizacao, request: Request, sessao=Depends(e
         # Os dados da nova só se gravam sob o RLS dela.
         con.execute("SELECT set_config('den.organizacao', %s, true)", (str(nova["id"]),))
         admin = con.execute(
-            """INSERT INTO identidades (organizacao_id, tipo, nome, email, externo_id, perfil) VALUES (%s, 'pessoa', %s, %s, %s, 'administrador')
-               RETURNING id""", (nova["id"], dados.administrador_nome.strip(), dados.administrador_email, sujeito)).fetchone()
+            """INSERT INTO identidades (organizacao_id, tipo, nome, email, externo_id, perfil, vinculo_resumo, vinculo_expira_em)
+               VALUES (%s, 'pessoa', %s, %s, %s, 'administrador', %s, now() + %s) RETURNING id""",
+            (nova["id"], dados.administrador_nome.strip(), dados.administrador_email, sujeito,
+             resumo_do_vinculo(vinculo) if vinculo else None, timedelta(days=DIAS_DO_VINCULO) if vinculo else None)).fetchone()
         con.execute(
             """INSERT INTO auditoria (organizacao_id, ator_id, ator, acao, alvo_tipo, alvo_id, dados)
                VALUES (%s, NULL, %s, 'organizacao.criada', 'identidade', %s, %s)""",
             (nova["id"], f"plataforma: {sessao['nome']}", str(admin["id"]), Jsonb({"administrador": str(admin["id"])})))
         con.execute("SELECT set_config('den.organizacao', %s, true)", (str(sessao["organizacao_id"]),))
-    return {"id": nova["id"], "celula": nova["celula"], "administrador_id": admin["id"], "senha_temporaria": senha}
+    return {"id": nova["id"], "celula": nova["celula"], "administrador_id": admin["id"], "senha_temporaria": senha, "codigo_de_vinculo": vinculo}
 
 
 # ------------------------------------------------------------------ instalação

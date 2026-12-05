@@ -11,7 +11,7 @@ export interface Identidade {
   estado_do_dono: string | null; acessos: number; departamento: string | null; cargo: string | null; gestor_id: string | null; gestor: string | null;
 }
 
-function NovaIdentidade({ aberta, aoFechar, aoCriar }: { aberta: boolean; aoFechar: () => void; aoCriar: (senha: string | null) => void }) {
+function NovaIdentidade({ aberta, aoFechar, aoCriar }: { aberta: boolean; aoFechar: () => void; aoCriar: (senha: string | null, vinculo: string | null) => void }) {
   const [tipo, setTipo] = useState("pessoa");
   const [nome, setNome] = useState("");
   const [email, setEmail] = useState("");
@@ -40,7 +40,7 @@ function NovaIdentidade({ aberta, aoFechar, aoCriar }: { aberta: boolean; aoFech
     }
     const criada = await r.json();
     setNome(""); setEmail(""); setExterno(""); setFinalidade(""); setDepartamento(""); setCargo(""); setGestor(null);
-    aoCriar(criada.senha_temporaria ?? null);
+    aoCriar(criada.senha_temporaria ?? null, criada.codigo_de_vinculo ?? null);
   };
 
   return (
@@ -159,6 +159,7 @@ export function Identidades() {
   const [mudanca, setMudanca] = useState<{ alvo: Identidade; estado: string } | null>(null);
   const [movendo, setMovendo] = useState<Identidade | null>(null);
   const [senha, setSenha] = useState<string | null>(null);
+  const [vinculo, setVinculo] = useState<string | null>(null);
   const rota = `/api/identidades?tipo=${tipo}&busca=${encodeURIComponent(busca)}`;
   const { dados, erro, recarregar } = useDados<{ itens: Identidade[]; proxima: string | null }>(rota);
   const gerir = pode("gerir_identidades");
@@ -194,7 +195,9 @@ export function Identidades() {
         )}
         {dados?.proxima && <Text size="xs" c="dimmed" mt="sm">Mostrando as primeiras 100. Refine a busca para ver as outras.</Text>}
       </Painel>
-      <NovaIdentidade aberta={criando} aoFechar={() => setCriando(false)} aoCriar={(s) => { setCriando(false); setSenha(s); recarregar(); }} />
+      <NovaIdentidade aberta={criando} aoFechar={() => setCriando(false)} aoCriar={(s, v) => { setCriando(false); setSenha(s); setVinculo(v); recarregar(); }} />
+      <SegredoUmaVez titulo="Código de vínculo" segredo={vinculo} aoFechar={() => setVinculo(null)}
+        explicacao="Esta pessoa já tinha conta no provedor, de antes deste cadastro. Entregue o código a ela por um canal seguro: ela entra com a conta dela e digita o código para ligar a conta a esta organização. Vale por 7 dias e cinco tentativas, e não aparece de novo." />
       <SegredoUmaVez titulo="Conta criada" segredo={senha} aoFechar={() => setSenha(null)}
         explicacao="Entregue esta senha temporária à pessoa por um canal seguro. Na primeira entrada ela cria uma senha nova e cadastra o autenticador. A senha não aparece de novo." />
       <MudarDeArea alvo={movendo} aoFechar={() => setMovendo(null)} aoMudar={() => { setMovendo(null); recarregar(); }} />

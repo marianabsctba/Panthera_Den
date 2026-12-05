@@ -6,13 +6,15 @@ a senha de uma conta de integração). Na dúvida, o chamado não serve: sem res
 
 import httpx
 
+from den_trabalhador import destinos
+
 # Situações do ServiceNow que querem dizer "acabou" (com os nomes que a tabela devolve em display_value).
 FECHADOS_NO_SERVICENOW = {"closed", "canceled", "cancelled", "resolved", "closed complete", "closed incomplete", "closed skipped", "review"}
 
 
 def endereco_valido(endereco):
-    """HTTPS sempre; HTTP só nesta máquina (laboratório)."""
-    return endereco.startswith("https://") or endereco.startswith(("http://127.0.0.1", "http://localhost"))
+    """HTTPS para fora, nunca para dentro desta máquina ou da rede interna (den_trabalhador.destinos)."""
+    return destinos.conferir_url(endereco) is None
 
 
 class Jira:
@@ -64,6 +66,10 @@ class ServiceNow:
 
 def cliente(integracao, segredo):
     config = integracao["config"]
+    # Conferido de novo a cada uso: o nome pode passar a resolver para dentro depois de aceito.
+    motivo = destinos.conferir_url(config["endereco"])
+    if motivo:
+        raise PermissionError(motivo)
     if integracao["tipo"] == "jira":
         return Jira(config["endereco"], config["usuario"], segredo)
     return ServiceNow(config["endereco"], config["usuario"], segredo, config.get("tabela", "change_request"))

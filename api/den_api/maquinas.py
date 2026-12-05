@@ -27,7 +27,7 @@ from pydantic import BaseModel, Field
 
 from den_api import permissoes
 from den_api.nucleo import auditar, da_organizacao, exige
-from den_trabalhador import cofre
+from den_trabalhador import cofre, destinos
 
 rotas = APIRouter()
 log = logging.getLogger("den_api")
@@ -128,6 +128,11 @@ def criar_federacao(identidade_id: UUID, dados: NovaFederacao, request: Request,
     regras = {k.strip(): v.strip() for k, v in dados.regras.items() if k.strip()}
     if not regras or all(set(v) <= {"*"} for v in regras.values()):
         raise HTTPException(status_code=422, detail="Diga ao menos uma informação do token que tem de bater (o repositório, por exemplo).")
+    # O Den vai buscar as chaves públicas no emissor: endereço de dentro da máquina ou da rede, só o do próprio Den.
+    if dados.emissor.rstrip("/") != request.app.state.provedor.emissor:
+        motivo = destinos.conferir_url(dados.emissor)
+        if motivo:
+            raise HTTPException(status_code=422, detail=motivo)
     with da_organizacao(request, sessao) as con:
         maquina = _maquina(con, identidade_id)
         linha = con.execute(
@@ -200,11 +205,18 @@ def _chaves_do_provedor(request, emissor):
     guardado = _provedores.get(emissor)
     if guardado and time.monotonic() - guardado[0] < 3600:
         return guardado[1]
+    motivo = destinos.conferir_url(emissor)
+    if motivo:
+        raise ValueError(motivo)
     r = httpx.get(f"{emissor}/.well-known/openid-configuration", timeout=5)
     r.raise_for_status()
     dados = r.json()
     if dados.get("issuer", "").rstrip("/") != emissor:
         raise ValueError("o provedor responde com outro emissor")
+    # As chaves podem morar em outro endereço que o provedor indica: a mesma conferência vale para ele.
+    motivo = destinos.conferir_url(dados.get("jwks_uri", ""))
+    if motivo:
+        raise ValueError(motivo)
     cliente = jwt.PyJWKClient(dados["jwks_uri"], cache_keys=True, lifespan=3600, timeout=5)
     _provedores[emissor] = (time.monotonic(), cliente)
     return cliente

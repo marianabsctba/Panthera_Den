@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 
 from den_api import permissoes
 from den_api.nucleo import auditar, da_organizacao, exige
-from den_trabalhador import cofre, itsm
+from den_trabalhador import cofre, destinos, itsm
 
 rotas = APIRouter()
 log = logging.getLogger("den_api")
@@ -49,9 +49,13 @@ def _config_valida(dados: NovaIntegracao):
     if tipo == "siem_syslog":
         if not re.fullmatch(r"[A-Za-z0-9.:-]{1,253}", str(c.get("host", ""))) or not str(c.get("porta", "")).isdigit():
             raise HTTPException(status_code=422, detail="Informe o endereço e a porta do syslog.")
+        motivo = destinos.conferir_host(c["host"], int(c["porta"]))
+        if motivo:
+            raise HTTPException(status_code=422, detail=motivo)
         return {"host": c["host"], "porta": int(c["porta"]), "tls": bool(c.get("tls", True))}
-    if not itsm.endereco_valido(str(c.get("endereco", ""))):
-        raise HTTPException(status_code=422, detail="O endereço precisa ser HTTPS.")
+    motivo = destinos.conferir_url(str(c.get("endereco", "")))
+    if motivo:
+        raise HTTPException(status_code=422, detail=motivo)
     if tipo == "siem_http":
         formato = c.get("formato", "json")
         if formato not in ("json", "splunk_hec"):

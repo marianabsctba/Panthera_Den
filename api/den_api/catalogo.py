@@ -10,8 +10,8 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from den_api import acessos, governanca, permissoes
-from den_trabalhador import cofre
-from den_api.nucleo import TAMANHO_DA_PAGINA, auditar, avisar_saida, da_organizacao, exige
+from den_trabalhador import cofre, redes
+from den_api.nucleo import DIAS_DO_VINCULO, codigo_de_vinculo, resumo_do_vinculo, TAMANHO_DA_PAGINA, auditar, avisar_saida, da_organizacao, exige
 
 rotas = APIRouter()
 log = logging.getLogger("den_api")
@@ -93,12 +93,15 @@ def criar_identidade(dados: NovaIdentidade, request: Request, sessao=Depends(exi
         if not dados.dias_de_validade or dados.dias_de_validade > DIAS_MAXIMOS_DO_AGENTE:
             raise HTTPException(status_code=422, detail=f"Agente de IA vale no máximo {DIAS_MAXIMOS_DO_AGENTE} dias. Renove quando vencer.")
     validade = timedelta(days=dados.dias_de_validade) if dados.dias_de_validade else None
-    sujeito, senha = dados.externo_id, None
+    sujeito, senha, vinculo = dados.externo_id, None, None
     if dados.tipo == "pessoa" and request.app.state.provedor_admin:
         # A conta no provedor nasce junto, com senha temporária e autenticador obrigatório na primeira entrada.
-        # Se a pessoa já tem conta (de outra organização), usa a mesma, sem senha nova.
+        # Se o e-mail já tem conta, ela pode ter sido criada por outra organização, e quem a criou pode estar com a senha:
+        # a identidade nasce sem conta ligada, e a pessoa liga a dela com um código que esta administração lhe entrega.
         try:
             sujeito, senha = request.app.state.provedor_admin.criar_conta(dados.email, dados.nome)
+            if senha is None:
+                sujeito, vinculo = None, codigo_de_vinculo()
         except Exception:
             log.exception("falha ao criar a conta no provedor")
             raise HTTPException(status_code=503, detail="O provedor de identidade não respondeu. Tente de novo em instantes.") from None
@@ -111,11 +114,12 @@ def criar_identidade(dados: NovaIdentidade, request: Request, sessao=Depends(exi
             with con.transaction():
                 linha = con.execute(
                     """INSERT INTO identidades (organizacao_id, tipo, nome, email, externo_id, dono_id, perfil, finalidade, expira_em,
-                                                departamento, cargo, gestor_id)
-                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, now() + %s, %s, %s, %s) RETURNING id""",
+                                                departamento, cargo, gestor_id, vinculo_resumo, vinculo_expira_em)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, now() + %s, %s, %s, %s, %s, now() + %s) RETURNING id""",
                     (sessao["organizacao_id"], dados.tipo, dados.nome.strip(), dados.email, sujeito, dados.dono_id,
                      dados.perfil, dados.finalidade, validade, dados.departamento if dados.tipo == "pessoa" else None,
-                     dados.cargo if dados.tipo == "pessoa" else None, dados.gestor_id if dados.tipo == "pessoa" else None)).fetchone()
+                     dados.cargo if dados.tipo == "pessoa" else None, dados.gestor_id if dados.tipo == "pessoa" else None,
+                     resumo_do_vinculo(vinculo) if vinculo else None, timedelta(days=DIAS_DO_VINCULO) if vinculo else None)).fetchone()
         except psycopg.errors.UniqueViolation:
             raise HTTPException(status_code=409, detail="Já existe uma identidade com este e-mail ou identificador.") from None
         # Entrada: quem chega numa área já recebe os papéis automáticos dela.
@@ -123,9 +127,9 @@ def criar_identidade(dados: NovaIdentidade, request: Request, sessao=Depends(exi
             governanca.recalcular_area(con, request, sessao, linha["id"])
         auditar(con, request, sessao, "identidade.criada", "identidade", linha["id"],
                 {"tipo": dados.tipo, "nome": dados.nome, "perfil": dados.perfil, "dono_id": str(dados.dono_id) if dados.dono_id else None,
-                 "conta_nova_no_provedor": senha is not None})
-    # A senha temporária aparece uma vez só, para quem criou entregar à pessoa. O Den não guarda.
-    return {**linha, "senha_temporaria": senha}
+                 "conta_nova_no_provedor": senha is not None, "vinculo_pendente": vinculo is not None})
+    # A senha temporária, ou o código de vínculo, aparece uma vez só, para quem criou entregar à pessoa. O Den não guarda.
+    return {**linha, "senha_temporaria": senha, "codigo_de_vinculo": vinculo}
 
 
 @rotas.post("/api/identidades/{identidade_id}/estado")
@@ -244,6 +248,14 @@ def criar_recurso(dados: NovoRecurso, request: Request, sessao=Depends(exige(per
             raise HTTPException(status_code=422, detail="Só servidor, banco e cluster ficam atrás do bastion.")
         if protocolo != "ssh" and dados.alvo_autenticacao != "senha":
             raise HTTPException(status_code=422, detail="Só o SSH entra com a chave do bastion: aqui a credencial fica no cofre.")
+        if protocolo == "ssh" and dados.alvo_autenticacao == "chave":
+            # A chave do bastion é uma só na célula: entrar com ela só nas redes que a plataforma liberou a esta organização.
+            with da_organizacao(request, sessao) as con:
+                liberadas = [r["rede"] for r in con.execute(
+                    "SELECT rede::text AS rede FROM redes_do_bastion WHERE organizacao_id = %s", (sessao["organizacao_id"],)).fetchall()]
+            if not redes.liberado(dados.alvo_host, liberadas):
+                raise HTTPException(status_code=422, detail="Este endereço não está numa rede liberada para a sua organização entrar pela chave do "
+                                                            "bastion. Peça a liberação a quem administra a plataforma, ou cadastre a senha do servidor no cofre.")
     elif dados.alvo_protocolo or dados.alvo_banco:
         raise HTTPException(status_code=422, detail="Para usar o bastion, informe endereço, porta e usuário.")
     segredo = dados.tipo == "segredo"
@@ -381,5 +393,8 @@ def trocar_senha(recurso_id: UUID, request: Request, sessao=Depends(exige(permis
 @rotas.get("/api/recursos/{recurso_id}/rotacoes")
 def historico_de_rotacao(recurso_id: UUID, request: Request, sessao=Depends(exige(permissoes.VER_CATALOGO))):
     with da_organizacao(request, sessao) as con:
+        # Recurso que não é desta organização não existe: 404, como em toda rota com id.
+        if not con.execute("SELECT 1 FROM recursos WHERE id = %s", (recurso_id,)).fetchone():
+            raise HTTPException(status_code=404)
         return con.execute("""SELECT id, motivo, estado, pedida_por, pedida_em, feita_em, tentativas, erro FROM rotacoes
                                WHERE recurso_id = %s ORDER BY pedida_em DESC LIMIT 30""", (recurso_id,)).fetchall()

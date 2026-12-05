@@ -105,6 +105,9 @@ docker rm -f den-lab-externos >/dev/null 2>&1 || true
 docker run -d --name den-lab-externos --restart unless-stopped -p 127.0.0.1:18080:8080 -p 127.0.0.1:11514:1514 \
   -e LAB_USUARIO=den -e LAB_TOKEN="$TOKEN_EXT" -v "$(cd "$(dirname "$0")" && pwd)/laboratorio_externos.py:/externos.py:ro" \
   python:3.12-alpine python3 -u /externos.py >/dev/null
+# Os sistemas de fora moram nesta máquina: o Den só manda dados para dentro dela nos host:porta liberados aqui.
+sed -i '/^DEN_DESTINOS_INTERNOS=/d' "$DESTINO/.env"
+echo "DEN_DESTINOS_INTERNOS=127.0.0.1:18080,127.0.0.1:11514" >>"$DESTINO/.env"
 cat >>"$DESTINO/laboratorio.txt" <<TXT
 
 Sistemas de fora: http://127.0.0.1:18080 (Jira, ServiceNow, Splunk HEC em /services/collector/event, coletor JSON, webhook)

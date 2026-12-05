@@ -328,6 +328,8 @@ def listar_campanhas(request: Request, sessao=Depends(exige(permissoes.VER_GOVER
 @rotas.get("/api/campanhas/{campanha_id}")
 def itens_da_campanha(campanha_id: UUID, request: Request, sessao=Depends(exige(permissoes.VER_GOVERNANCA))):
     with da_organizacao(request, sessao) as con:
+        if not con.execute("SELECT 1 FROM campanhas WHERE id = %s", (campanha_id,)).fetchone():
+            raise HTTPException(status_code=404)
         return con.execute("""SELECT r.id, r.decisao, r.decidida_em, r.decidida_por, r.comentario, i.nome AS identidade, i.tipo AS tipo_da_identidade,
                                      d.nome AS direito, d.privilegiado, rc.nome AS recurso, rv.nome AS revisor
                                 FROM revisoes r JOIN identidades i ON i.id = r.identidade_id JOIN direitos d ON d.id = r.direito_id

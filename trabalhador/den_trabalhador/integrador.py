@@ -24,7 +24,7 @@ from datetime import UTC, datetime
 
 import httpx
 
-from den_trabalhador import cofre, comum, itsm
+from den_trabalhador import cofre, comum, destinos, itsm
 
 INTERVALO = 2
 LOTE = 200
@@ -73,7 +73,14 @@ def em_syslog(e):
     return f"<110>1 {e['ocorrido_em']} {socket.gethostname()} panthera-den - {e['acao']} - {cef}"
 
 
+def _conferir(motivo):
+    # Conferido de novo a cada entrega: o nome pode passar a resolver para dentro depois de aceito.
+    if motivo:
+        raise PermissionError(motivo)
+
+
 def entregar_syslog(config, eventos):
+    _conferir(destinos.conferir_host(config["host"], int(config["porta"])))
     with socket.create_connection((config["host"], int(config["porta"])), timeout=10) as conexao:
         if config.get("tls"):
             contexto = ssl.create_default_context()
@@ -84,6 +91,7 @@ def entregar_syslog(config, eventos):
 
 
 def entregar_http(config, segredo, eventos):
+    _conferir(destinos.conferir_url(config["endereco"]))
     if config.get("formato") == "splunk_hec":
         corpo = "".join(json.dumps({"time": datetime.fromisoformat(e["ocorrido_em"]).timestamp(), "source": "panthera-den",
                                     "sourcetype": "panthera:den:auditoria", "event": e}, ensure_ascii=False) for e in eventos)
@@ -95,6 +103,7 @@ def entregar_http(config, segredo, eventos):
 
 
 def entregar_webhook(config, segredo, eventos):
+    _conferir(destinos.conferir_url(config["endereco"]))
     corpo = json.dumps(eventos, ensure_ascii=False).encode()
     assinatura = hmac.new(segredo.encode(), corpo, hashlib.sha256).hexdigest()
     httpx.post(config["endereco"], content=corpo, timeout=15, headers={
@@ -164,6 +173,8 @@ def explicar(erro):
         return f"o destino respondeu {erro.response.status_code} em {erro.request.url.path}"
     if isinstance(erro, ssl.SSLError):
         return f"o certificado do destino não confere: {erro.reason or erro}"
+    if isinstance(erro, PermissionError):
+        return str(erro)
     if isinstance(erro, (httpx.ConnectError, httpx.TimeoutException, OSError)):
         return "não foi possível falar com o destino"
     return str(erro)[:400]
@@ -214,6 +225,7 @@ def uma_volta(banco, cofre_):
 def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
     valores = comum.ler_env()
+    destinos.liberar(valores)
     banco = comum.banco(valores, "den_trabalhador", "DEN_TRABALHADOR_SENHA")
     cofre_ = cofre.Cofre.das_integracoes(valores)
 
