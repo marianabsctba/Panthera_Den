@@ -22,6 +22,7 @@ com o número dele no nonce e a marca de último pedaço autenticada: trocar a o
 
 import argparse
 import base64
+import contextlib
 import datetime
 import hashlib
 import io
@@ -42,6 +43,7 @@ from pathlib import Path
 
 import psycopg
 from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
@@ -53,6 +55,19 @@ PEDACO = 1 << 20
 PROJETO = "panthera-den"
 CONFIGURACAO = [".env", "Caddyfile", "docker-compose.yml", "keycloak", "bastion-kubernetes.crt", "cofre-recuperacao.json"]
 TABELAS_CONTADAS = ["organizacoes", "identidades", "recursos", "concessoes", "auditoria", "gravacoes", "eventos_de_sessao", "eventos_de_elevacao"]
+
+
+@contextlib.contextmanager
+def ambiente_secreto(valores):
+    """Um arquivo de ambiente só do root, para o docker --env-file: segredo em linha de comando aparece no ps para
+    qualquer conta da máquina."""
+    descritor, caminho = tempfile.mkstemp(prefix="den-amb-", dir="/run" if os.path.isdir("/run") else None)
+    try:
+        with os.fdopen(descritor, "w", encoding="utf-8") as f:
+            f.write("".join(f"{k}={v}\n" for k, v in valores.items()))
+        yield caminho
+    finally:
+        os.unlink(caminho)
 
 
 def ler_env():
@@ -157,6 +172,58 @@ def ler_privada(caminho):
         if linha.startswith("DEN-COPIA-PRIVADA-"):
             return base64.b64decode(linha.split("-", 3)[3])
     raise ValueError("arquivo de chave privada inválido")
+
+
+# ------------------------------------------------------------------ assinatura
+# A cifra usa a chave pública, que qualquer um pode ter: quem grava na pasta das cópias montaria uma cópia falsa, e a
+# restauração a poria no lugar da instalação, como root. Então cada cópia sai assinada (Ed25519) com uma chave que só o
+# root da máquina tem, e quem abre confere com a parte pública, que vai junto da chave privada, fora da máquina.
+ASSINATURA = DESTINO / "copia-assinatura.key"
+
+
+def _assinatura_publica(caminho_da_chave):
+    for linha in Path(caminho_da_chave).read_text(encoding="utf-8").splitlines():
+        if linha.startswith("DEN-COPIA-ASSINATURA-PUBLICA-"):
+            return Ed25519PublicKey.from_public_bytes(base64.b64decode(linha.split("-", 4)[4]))
+    return None
+
+
+def assinar(arquivo):
+    chave = Ed25519PrivateKey.from_private_bytes(base64.b64decode(ASSINATURA.read_text(encoding="utf-8").strip()))
+    with open(os.open(f"{arquivo}.assinatura", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+        f.write(base64.b64encode(chave.sign(bytes.fromhex(_resumo(arquivo)))).decode() + "\n")
+
+
+def conferir_assinatura(arquivo, caminho_da_chave, sem_assinatura=False):
+    publica = _assinatura_publica(caminho_da_chave)
+    if sem_assinatura:
+        aviso("Atenção: abrindo sem conferir a assinatura (cópia de antes das assinaturas, ou chave sem a parte de assinatura).")
+        return
+    if not publica:
+        raise ValueError("o arquivo da chave não tem a parte pública da assinatura (rode copia.py assinatura); para uma cópia antiga, use --sem-assinatura")
+    try:
+        assinatura = base64.b64decode(Path(f"{arquivo}.assinatura").read_text(encoding="utf-8").strip())
+        publica.verify(assinatura, bytes.fromhex(_resumo(arquivo)))
+    except FileNotFoundError:
+        raise ValueError("a cópia não tem assinatura (o arquivo .assinatura ao lado dela)") from None
+    except Exception:
+        raise ValueError("a assinatura da cópia não confere: ela não foi feita por esta instalação, ou foi trocada") from None
+
+
+def gerar_assinatura(args):
+    """Gera a chave de assinatura (uma vez) e põe a parte pública no arquivo da chave privada indicado."""
+    if not ASSINATURA.exists():
+        chave = Ed25519PrivateKey.generate()
+        with open(os.open(ASSINATURA, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+            f.write(base64.b64encode(chave.private_bytes(serialization.Encoding.Raw, serialization.PrivateFormat.Raw,
+                                                         serialization.NoEncryption())).decode() + "\n")
+    chave = Ed25519PrivateKey.from_private_bytes(base64.b64decode(ASSINATURA.read_text(encoding="utf-8").strip()))
+    publica = base64.b64encode(chave.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)).decode()
+    if args.chave:
+        texto = Path(args.chave).read_text(encoding="utf-8")
+        if "DEN-COPIA-ASSINATURA-PUBLICA-" not in texto:
+            Path(args.chave).write_text(texto.rstrip("\n") + f"\nDEN-COPIA-ASSINATURA-PUBLICA-{publica}\n", encoding="utf-8")
+    aviso(f"Chave de assinatura pronta. A parte pública (vai junto da chave privada, fora da máquina): DEN-COPIA-ASSINATURA-PUBLICA-{publica}")
 
 
 # ------------------------------------------------------------------ fazer
@@ -265,10 +332,13 @@ def fazer(args):
                 saida.flush()
                 os.fsync(saida.fileno())
         os.replace(parcial, arquivo)
+        if ASSINATURA.exists():
+            assinar(arquivo)
         resumo = _resumo(arquivo)
         # Retenção: as mais novas ficam; as antigas saem só depois de a nova estar inteira no disco.
         for velha in sorted(destino.glob("den-copia-*.den"))[:-manter]:
             velha.unlink()
+            Path(f"{velha}.assinatura").unlink(missing_ok=True)
         registrar(valores, "copia", comecou, True, str(arquivo), arquivo.stat().st_size, resumo,
                   {"organizacoes": len(trilhas), "contagens": contagens, "partes": len(partes)})
         aviso(f"Cópia feita: {arquivo} ({arquivo.stat().st_size // 1024} KiB), SHA-256 {resumo}")
@@ -290,8 +360,9 @@ def registrar(valores, tipo, comecou, ok, arquivo, tamanho, resumo, detalhes, er
 
 # ------------------------------------------------------------------ abrir e conferir
 
-def abrir(arquivo, chave, pasta):
-    """Decifra para a pasta e confere cada parte contra o manifesto. Devolve o manifesto."""
+def abrir(arquivo, chave, pasta, sem_assinatura=False):
+    """Confere a assinatura, decifra para a pasta e confere cada parte contra o manifesto. Devolve o manifesto."""
+    conferir_assinatura(arquivo, chave, sem_assinatura)
     with open(arquivo, "rb") as f, tarfile.open(fileobj=io.BufferedReader(Decifrador(f, ler_privada(chave))), mode="r|gz") as tar:
         tar.extractall(pasta, filter="data")
     manifesto = json.loads((pasta / "manifesto.json").read_text(encoding="utf-8"))
@@ -304,7 +375,7 @@ def abrir(arquivo, chave, pasta):
 
 def conferir(args):
     with tempfile.TemporaryDirectory(prefix="den-conferir-", dir="/var/tmp") as temporaria:
-        manifesto = abrir(args.arquivo, args.chave, Path(temporaria))
+        manifesto = abrir(args.arquivo, args.chave, Path(temporaria), args.sem_assinatura)
     aviso(f"Cópia íntegra: feita em {manifesto['feita_em']} na máquina {manifesto['maquina']}, {len(manifesto['partes'])} partes, "
           f"{len(manifesto['trilhas'])} organizações, {manifesto['contagens']['auditoria']} registros de auditoria.")
 
@@ -363,8 +434,9 @@ def senha_para_conferir(con):
 
 
 def restaurar_cofre(conteiner, pasta, raiz_da_copia, endereco="http://127.0.0.1:8200"):
-    bao = lambda *c, token=None, **k: rodar("docker", "exec", "-e", f"BAO_ADDR={endereco}", *(["-e", f"BAO_TOKEN={token}"] if token else []),  # noqa: E731
-                                            conteiner, "bao", *c, **k)
+    def bao(*c, token=None, **k):
+        with ambiente_secreto({"BAO_ADDR": endereco, **({"BAO_TOKEN": token} if token else {})}) as arquivo:
+            return rodar("docker", "exec", "--env-file", arquivo, conteiner, "bao", *c, **k)
     esperar(lambda: bao("status", "-format=json", aceitar_erro=True).stdout, 60, "o cofre")
     estado = json.loads(bao("status", "-format=json", aceitar_erro=True).stdout)
     token = None
@@ -409,7 +481,7 @@ def ensaiar(args):
     try:
         with tempfile.TemporaryDirectory(prefix="den-ensaio-", dir="/var/tmp") as temporaria:
             pasta = Path(temporaria)
-            manifesto = abrir(args.arquivo, args.chave, pasta)
+            manifesto = abrir(args.arquivo, args.chave, pasta, args.sem_assinatura)
             copia_env = dict(l.split("=", 1) for l in (pasta / "configuracao/.env").read_text(encoding="utf-8").splitlines() if "=" in l and not l.startswith("#"))
             detalhes["feita_em"] = manifesto["feita_em"]
             aviso("Cópia aberta e conferida parte por parte. Subindo o banco do ensaio...")
@@ -505,7 +577,7 @@ def restaurar(args):
     compose = ["docker", "compose", "--env-file", str(DESTINO / ".env"), "-p", PROJETO, "-f", str(DESTINO / "docker-compose.yml")]
     with tempfile.TemporaryDirectory(prefix="den-restaurar-", dir="/var/tmp") as temporaria:
         pasta = Path(temporaria)
-        manifesto = abrir(args.arquivo, args.chave, pasta)
+        manifesto = abrir(args.arquivo, args.chave, pasta, args.sem_assinatura)
         aviso(f"Cópia de {manifesto['feita_em']} aberta e conferida. Parando a instalação...")
         rodar("bash", "-c", "systemctl stop 'den-*' 2>/dev/null; true")
         if (DESTINO / "docker-compose.yml").exists() and (DESTINO / ".env").exists():
@@ -514,6 +586,9 @@ def restaurar(args):
         os.chmod(DESTINO, 0o711)
         for nome in CONFIGURACAO:
             origem, alvo = pasta / "configuracao" / nome, DESTINO / nome
+            # O que roda como root (o compose) e a borda vêm do código desta máquina, não da cópia.
+            if nome in ("docker-compose.yml", "Caddyfile"):
+                origem = INFRA / nome
             if not origem.exists():
                 continue
             if alvo.is_dir():
@@ -586,6 +661,7 @@ def gerar_chave(args):
                 f"DEN-COPIA-PRIVADA-{base64.b64encode(bruta).decode()}\n")
     linhas = [l for l in (DESTINO / ".env").read_text(encoding="utf-8").splitlines() if not l.startswith("DEN_COPIA_CHAVE_PUBLICA=")]
     (DESTINO / ".env").write_text("\n".join(linhas + [f"DEN_COPIA_CHAVE_PUBLICA={publica}"]) + "\n", encoding="utf-8")
+    gerar_assinatura(argparse.Namespace(chave=caminho))
     aviso(f"Chave gerada. A privada está em {caminho}: tire desta máquina e apague o arquivo. A pública ficou no .env.")
 
 
@@ -598,12 +674,16 @@ def main():
     p.add_argument("--trocar", action="store_true")
     p.set_defaults(funcao=gerar_chave)
     sub.add_parser("fazer", help="faz uma cópia agora").set_defaults(funcao=fazer)
+    p = sub.add_parser("assinatura", help="gera a chave de assinatura das cópias e põe a parte pública no arquivo da chave privada")
+    p.add_argument("--chave", type=Path, help="o arquivo da chave privada, para acrescentar a parte pública da assinatura")
+    p.set_defaults(funcao=gerar_assinatura)
     for nome, funcao, ajuda in (("conferir", conferir, "abre a cópia e confere cada parte"),
                                 ("ensaiar", ensaiar, "restaura de lado e confere, sem tocar na instalação"),
                                 ("restaurar", restaurar, "põe a cópia no lugar da instalação desta máquina")):
         p = sub.add_parser(nome, help=ajuda)
         p.add_argument("arquivo", type=Path)
         p.add_argument("--chave", required=True, type=Path, help="arquivo com a chave privada")
+        p.add_argument("--sem-assinatura", action="store_true", help="abre cópia antiga, de antes das assinaturas")
         if nome == "restaurar":
             p.add_argument("--confirmar", action="store_true")
         p.set_defaults(funcao=funcao)

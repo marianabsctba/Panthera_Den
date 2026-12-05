@@ -21,10 +21,12 @@ nó já com os dois selos assume e faz a migração (alguns segundos sem escrita
 nó volta só com o HSM. Antes, uma cópia de segurança.
 """
 
+import contextlib
 import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -38,6 +40,19 @@ _PREFIXO = os.getenv("DEN_COFRE_PREFIXO", "den-cofre")
 _PORTAS = [int(p) for p in os.getenv("DEN_COFRE_PORTAS", "8210 8212 8214").split()]
 NOS = [(n, "cofre" if n == 1 else f"cofre-{n}", _PREFIXO if n == 1 else f"{_PREFIXO}-{n}", _PORTAS[n - 1]) for n in (1, 2, 3)]
 VOLUME_DO_HSM = os.getenv("DEN_HSM_VOLUME", "panthera-den_den-hsm")
+
+
+@contextlib.contextmanager
+def ambiente_secreto(valores):
+    """Um arquivo de ambiente só do root, para o docker --env-file: segredo em linha de comando aparece no ps para
+    qualquer conta da máquina."""
+    descritor, caminho = tempfile.mkstemp(prefix="den-amb-", dir="/run" if os.path.isdir("/run") else None)
+    try:
+        with os.fdopen(descritor, "w", encoding="utf-8") as f:
+            f.write("".join(f"{k}={v}\n" for k, v in valores.items()))
+        yield caminho
+    finally:
+        os.unlink(caminho)
 
 
 def ler_env():
@@ -102,10 +117,11 @@ def preparar_hsm(valores):
     token, chave, pin = valores.get("DEN_HSM_TOKEN", "den-cofre"), valores.get("DEN_HSM_CHAVE", "den-cofre-chave"), valores["DEN_HSM_PIN"]
     script = (f'softhsm2-util --show-slots | grep -q "Label:.*{token}" || softhsm2-util --init-token --free --label "{token}" '
               f'--pin "$PIN" --so-pin "$PIN_SO" >/dev/null; '
-              f'pkcs11-tool --module {SOFTHSM} --token-label "{token}" --login --pin "$PIN" --list-objects --type secrkey 2>/dev/null | grep -q "label:.*{chave}$" '
-              f'|| pkcs11-tool --module {SOFTHSM} --token-label "{token}" --login --pin "$PIN" --keygen --key-type aes:32 --label "{chave}" >/dev/null')
-    rodar("docker", "run", "--rm", "-u", "openbao", "--entrypoint", "sh", "-e", f"PIN={pin}", "-e", f"PIN_SO={valores['DEN_HSM_PIN_SO']}",
-          "-v", f"{VOLUME_DO_HSM}:/var/lib/softhsm/tokens", imagem(valores), "-c", script)
+              f'pkcs11-tool --module {SOFTHSM} --token-label "{token}" --login --pin env:PIN --list-objects --type secrkey 2>/dev/null | grep -q "label:.*{chave}$" '
+              f'|| pkcs11-tool --module {SOFTHSM} --token-label "{token}" --login --pin env:PIN --keygen --key-type aes:32 --label "{chave}" >/dev/null')
+    with ambiente_secreto({"PIN": pin, "PIN_SO": valores["DEN_HSM_PIN_SO"]}) as arquivo:
+        rodar("docker", "run", "--rm", "-u", "openbao", "--entrypoint", "sh", "--env-file", arquivo,
+              "-v", f"{VOLUME_DO_HSM}:/var/lib/softhsm/tokens", imagem(valores), "-c", script)
 
 
 def configurar():
@@ -126,8 +142,8 @@ def configurar():
 # ------------------------------------------------------------------ migração
 
 def bao(conteiner, *args, token=None, aceitar_erro=False):
-    extra = ["-e", f"BAO_TOKEN={token}"] if token else []
-    return rodar("docker", "exec", "-e", "BAO_ADDR=http://127.0.0.1:8200", *extra, conteiner, "bao", *args, aceitar_erro=aceitar_erro)
+    with ambiente_secreto({"BAO_ADDR": "http://127.0.0.1:8200", **({"BAO_TOKEN": token} if token else {})}) as arquivo:
+        return rodar("docker", "exec", "--env-file", arquivo, conteiner, "bao", *args, aceitar_erro=aceitar_erro)
 
 
 def estado(conteiner):

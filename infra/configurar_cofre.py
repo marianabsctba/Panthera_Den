@@ -19,9 +19,13 @@ import urllib.request
 
 POLITICAS = {
     "den-escrita": 'path "den/data/*" { capabilities = ["create", "update"] }\npath "den/metadata/*" { capabilities = ["delete"] }\n',
-    "den-leitura": 'path "den/data/*" { capabilities = ["read"] }\n',
+    # Bastion, descoberta e retirada leem as senhas dos servidores e bancos; os segredos das aplicações e das integrações
+    # moram em pastas que eles não alcançam (cada uma tem o login próprio).
+    "den-leitura": 'path "den/data/*" { capabilities = ["read"] }\npath "den/data/apps/*" { capabilities = ["deny"] }\n'
+                   'path "den/data/integracoes/*" { capabilities = ["deny"] }\n',
     # O rotacionador lê a senha atual e grava a nova: é o único que faz as duas coisas.
-    "den-rotacao": 'path "den/data/*" { capabilities = ["read", "create", "update"] }\n',
+    "den-rotacao": 'path "den/data/*" { capabilities = ["read", "create", "update"] }\npath "den/data/apps/*" { capabilities = ["deny"] }\n'
+                   'path "den/data/integracoes/*" { capabilities = ["deny"] }\n',
     # A leitura de segredos de aplicação só alcança a pasta deles: nunca a senha de um servidor.
     "den-segredos": 'path "den/data/apps/*" { capabilities = ["read"] }\n',
     # As credenciais das integrações (SIEM, Jira, ServiceNow): a API confere o chamado e o integrador entrega.

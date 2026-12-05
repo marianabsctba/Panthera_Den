@@ -20,7 +20,11 @@ set -euo pipefail
 DESTINO="/opt/panthera-den"
 valor() { grep -m1 "^$1=" "$DESTINO/.env" | cut -d= -f2-; }
 API="https://127.0.0.1:8889/@warpgate/admin/api"
-bastion() { curl -fsSk -H "X-Warpgate-Token: $(valor DEN_BASTION_CHAVE)" -H "Content-Type: application/json" "$@"; }
+# O token vai por um arquivo só do root: em linha de comando ele apareceria no ps.
+CHAVE_DO_BASTION="$(mktemp /run/den-cab-XXXXXX)"
+printf 'X-Warpgate-Token: %s\n' "$(valor DEN_BASTION_CHAVE)" >"$CHAVE_DO_BASTION"
+trap 'rm -f "$CHAVE_DO_BASTION"' EXIT
+bastion() { curl -fsSk -H @"$CHAVE_DO_BASTION" -H "Content-Type: application/json" "$@"; }
 
 if [ "${1:-}" = "--parar" ]; then
   docker rm -f den-laboratorio den-lab-postgres den-lab-mysql den-lab-rdp den-lab-k3s den-lab-externos den-lab-estacao >/dev/null 2>&1 || true

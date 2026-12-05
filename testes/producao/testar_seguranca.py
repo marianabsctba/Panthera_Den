@@ -321,6 +321,9 @@ r = api(admin_v, "POST", f"/api/epm/pedidos/{pedido_da_vera}/decidir", json={"ap
 registrar("no EPM, ninguém aprova o pedido que veio de uma conta Linux sua", r.status_code == 403, r.status_code)
 registrar("outra pessoa aprova", api(segundo_admin, "POST", f"/api/epm/pedidos/{pedido_da_vera}/decidir", json={"aprovar": True}).status_code == 200)
 
+r = api(admin_v, "POST", "/api/regras-de-sessao", json={"nome": f"redos-{RODADA}", "onde": "terminal", "padrao": "(a+)+$", "gravidade": "baixa", "acao": "alertar"})
+registrar("regra de sessão com repetição aninhada (ReDoS) é recusada", r.status_code == 422, r.status_code)
+
 print("== quem administra não se dá acesso sozinho")
 srv = api(admin_v, "POST", "/api/recursos", json={**servidor, "nome": f"srv-dir-{RODADA}"}).json()["id"]
 r = api(admin_v, "POST", f"/api/recursos/{srv}/direitos", json={"nome": "root", "exige_aprovacao": False, "horas_maximas": 8})

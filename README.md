@@ -122,7 +122,7 @@ sudo /opt/panthera-den/venv/bin/python infra/copia.py chave
 sudo bash infra/servicos.sh
 ```
 
-O primeiro comando gera o par de chaves das cópias: a pública fica no `.env`, a privada em `/opt/panthera-den/copia-chave-privada.txt`, que você leva para fora do servidor e apaga daqui (sem ela nenhuma cópia abre). O segundo liga a cópia diária, às 3h30 (`DEN_COPIA_HORARIO`, no formato do systemd). As cópias vão para `/var/backups/panthera-den` (`DEN_COPIA_DESTINO`), ficam as 14 mais novas (`DEN_COPIA_MANTER`), e o que sai da máquina para outro lugar é com você: o arquivo já sai cifrado. A tela **Instalação** mostra a última cópia, o último ensaio e avisa quando atrasam.
+O primeiro comando gera o par de chaves das cópias: a pública fica no `.env`, a privada em `/opt/panthera-den/copia-chave-privada.txt`, que você leva para fora do servidor e apaga daqui (sem ela nenhuma cópia abre). O mesmo arquivo leva a parte pública da assinatura: cada cópia sai assinada com uma chave que só o root da máquina tem, e cópia sem assinatura válida não abre (instalação com chave de antes das assinaturas: `copia.py assinatura --chave CAMINHO-DA-CHAVE`). O segundo liga a cópia diária, às 3h30 (`DEN_COPIA_HORARIO`, no formato do systemd). As cópias vão para `/var/backups/panthera-den` (`DEN_COPIA_DESTINO`), ficam as 14 mais novas (`DEN_COPIA_MANTER`), e o que sai da máquina para outro lugar é com você: o arquivo já sai cifrado. A tela **Instalação** mostra a última cópia, o último ensaio e avisa quando atrasam.
 
 | Para | Comando (como root, com a chave privada trazida só para a hora) |
 |---|---|
@@ -136,6 +136,7 @@ O primeiro comando gera o par de chaves das cópias: a pública fica no `.env`, 
 |---|---|
 | Entender o desenho, as decisões e as fases | [docs/arquitetura.md](docs/arquitetura.md) |
 | Relatar uma falha de segurança | [SECURITY.md](SECURITY.md) |
+| Ver o pentest e o que foi corrigido | [docs/pentest-2026-12.md](docs/pentest-2026-12.md) |
 
 ## Desenvolver e testar
 
@@ -159,7 +160,7 @@ O `infra/laboratorio.sh` sobe um servidor SSH de laboratório em `127.0.0.1:2242
 | `testes/fase0` | entrada pelo provedor, isolamento, perfis, pedidos, motor de autorização, vencimento, desligamento e auditoria |
 | `testes/fase1` | contas no provedor, autenticador obrigatório, chaves de API, acesso privilegiado pelo bastion, senhas no cofre e a rotação delas, bancos PostgreSQL e MySQL, área de trabalho remota e Kubernetes pelo bastion, a descoberta de contas privilegiadas, a retirada de senha com controle duplo, os segredos para aplicações e CI/CD, a análise de sessão em tempo real, as integrações com SIEM, Jira e ServiceNow, o privilégio mínimo nas máquinas (EPM), e uma sessão SSH de verdade, do pedido à gravação arquivada |
 | `testes/fase2` | papéis, entrada e mudança de área, segregação de funções e revisões de acesso |
-| `testes/producao` | cópia de segurança cifrada, cópia estragada recusada e ensaio de restauração; alta disponibilidade, derrubando cada parte com pedidos chegando; o cofre aberto pelo HSM e a migração da chave estática para ele |
+| `testes/producao` | cópia de segurança cifrada, cópia estragada recusada e ensaio de restauração; alta disponibilidade, derrubando cada parte com pedidos chegando; o cofre aberto pelo HSM e a migração da chave estática para ele; o pentest automatizado, com um ataque por achado corrigido |
 
 A console fica em `web/`. Para mexer nela com recarga automática:
 

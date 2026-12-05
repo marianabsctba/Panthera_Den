@@ -36,7 +36,7 @@ for comando in docker python3.12 systemctl curl; do
 done
 
 mkdir -p "$DESTINO"
-# Só o root lista a pasta; os serviços (den-svc) atravessam até o que é deles. O servicos.sh repete isto no fim.
+# Só o root lista a pasta; os serviços (den-api, den-trabalhador) atravessam até o que é deles. O servicos.sh repete isto no fim.
 chmod 711 "$DESTINO"
 cp -r "$BASE/docker-compose.yml" "$BASE/banco" "$DESTINO/"
 
@@ -73,8 +73,9 @@ API_ENDERECOS="$(valor DEN_API_ENDERECOS || true)"
 [ -n "$API_ENDERECOS" ] || API_ENDERECOS="$(for n in $(seq 1 "$COPIAS"); do printf '127.0.0.1:%s ' $((8699 + n)); done)"
 cat >"$DESTINO/Caddyfile" <<CADDY
 {
-  # A administração da borda fica numa porta só dela, para não disputar com outra borda na mesma máquina.
-  admin 127.0.0.1:2039
+  # Sem a API de administração da borda: ela não tem senha, e qualquer conta da máquina (ou um pedido forjado de dentro)
+  # reescreveria a borda. O Den muda a borda pelo Caddyfile e reinicia.
+  admin off
   $REDIRECIONAR
   # O nome no cabeçalho Host tem de ser o mesmo que o navegador pediu no TLS: outro nome não é atendido.
   servers {
@@ -240,7 +241,8 @@ done
 # O papel de replicação e a entrada dele no pg_hba, para a reserva copiar o primário (instalações de antes da reserva).
 until docker exec "$BANCO" pg_isready -q -U den_admin; do sleep 2; done
 docker exec "$BANCO" sh -c 'grep -q den_replicacao "$PGDATA/pg_hba.conf" || echo "host replication den_replicacao all scram-sha-256" >>"$PGDATA/pg_hba.conf"'
-docker exec -i "$BANCO" psql -q -U den_admin -d den -v ON_ERROR_STOP=1 -v senha="$(valor DEN_REPLICACAO_SENHA)" <<'SQL' >/dev/null
+# A senha vai pela entrada padrão (no -v do psql, ela apareceria no ps). Ela só tem letras e números.
+{ printf "\\set senha '%s'\n" "$(valor DEN_REPLICACAO_SENHA)"; cat <<'SQL'; } | docker exec -i "$BANCO" psql -q -U den_admin -d den -v ON_ERROR_STOP=1 >/dev/null
 SELECT NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'den_replicacao') AS falta \gset
 \if :falta
 CREATE ROLE den_replicacao REPLICATION LOGIN;
@@ -297,7 +299,10 @@ fi
 
 # Loja e modelo do motor de autorização. O modelo é imutável lá: só grava outro se o arquivo mudou.
 FGA="$(valor DEN_FGA_ENDERECO)"; CHAVE_FGA="$(valor DEN_FGA_CHAVE)"
-fga() { curl -fsS -H "Authorization: Bearer $CHAVE_FGA" -H "Content-Type: application/json" "$@"; }
+CABECALHO_FGA="$(mktemp /run/den-cab-XXXXXX)"
+printf 'Authorization: Bearer %s\n' "$CHAVE_FGA" >"$CABECALHO_FGA"
+trap 'rm -f "$CABECALHO_FGA"' EXIT
+fga() { curl -fsS -H @"$CABECALHO_FGA" -H "Content-Type: application/json" "$@"; }
 if [ -z "$(valor DEN_FGA_LOJA)" ]; then
   definir DEN_FGA_LOJA "$(fga -X POST "$FGA/stores" -d '{"name":"den-c1"}' | python3.12 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
 fi

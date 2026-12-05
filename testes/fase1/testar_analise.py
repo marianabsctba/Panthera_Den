@@ -133,7 +133,9 @@ transporte.close()
 print("== banco")
 banco_pg = api(admin, "POST", "/api/recursos", json={"tipo": "banco", "nome": f"loja-{RODADA}", "alvo_host": "127.0.0.1", "alvo_porta": 5462,
                                                       "alvo_usuario": "den_dba", "alvo_protocolo": "postgres", "alvo_banco": "loja",
-                                                      "alvo_autenticacao": "senha", "rotacao_dias": None, "rotacionar_apos_uso": False}).json()["id"]
+                                                      "alvo_autenticacao": "senha", "rotacao_dias": None, "rotacionar_apos_uso": False,
+                                                      # O PostgreSQL do laboratório tem TLS com certificado próprio.
+                                                      "alvo_conferir_certificado": False}).json()["id"]
 api(admin, "PUT", f"/api/recursos/{banco_pg}/credencial", json={"senha": senha_pg})
 conceder(banco_pg)
 nav = entrar_no_bastion(eu["email"], SENHAS[eu["email"]])

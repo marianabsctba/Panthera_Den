@@ -11,13 +11,25 @@ valor() { grep -m1 "^$1=" "$DESTINO/.env" | cut -d= -f2-; }
 DOMINIO="$(valor DEN_BASTION_PUBLICO)"; DOMINIO="${DOMINIO#https://}"; DOMINIO="${DOMINIO%%:*}"
 IMAGEM="ghcr.io/warp-tech/warpgate:$(valor WARPGATE_VERSAO)"
 
+# Segredo em linha de comando aparece no ps para qualquer conta da máquina: o curl lê o cabeçalho de um arquivo só do root.
+cabecalho() {
+  local arquivo
+  arquivo="$(mktemp /run/den-cab-XXXXXX)"
+  printf '%s\n' "$1" >"$arquivo"
+  echo "$arquivo"
+}
+
 if [ "$ETAPA" = antes ]; then
+  # As gravações, o banco e as chaves do bastion: só o usuário dele (o contêiner) e o root.
+  [ -d "$PASTA" ] && chmod 700 "$PASTA"
   [ -f "$PASTA/warpgate.yaml" ] && exit 0
   mkdir -p "$PASTA"
   chown 1000:1000 "$PASTA"
   # A senha de administração local só serve para emergência: o Den fala com o bastion pela chave, e as pessoas entram pelo provedor.
-  docker run --rm -v "$PASTA:/data" -e WARPGATE_ADMIN_PASSWORD="$(valor DEN_BASTION_ADMIN_SENHA)" "$IMAGEM" \
+  AMBIENTE="$(cabecalho "WARPGATE_ADMIN_PASSWORD=$(valor DEN_BASTION_ADMIN_SENHA)")"
+  docker run --rm -v "$PASTA:/data" --env-file "$AMBIENTE" "$IMAGEM" \
     unattended-setup --data-path /data --http-port 8889 --ssh-port 2232 --record-sessions --external-host "$DOMINIO" >/dev/null
+  rm -f "$AMBIENTE"
   exit 0
 fi
 
@@ -90,8 +102,10 @@ chmod 600 "$PASTA/warpgate.yaml"
 [ "$mudou" = 1 ] && docker restart den-bastion >/dev/null
 
 # Espera a API de administração responder com a chave do Den.
+CHAVE_DO_BASTION="$(cabecalho "X-Warpgate-Token: $(valor DEN_BASTION_CHAVE)")"
+trap 'rm -f "$CHAVE_DO_BASTION"' EXIT
 for _ in $(seq 1 60); do
-  curl -sk -o /dev/null -w '%{http_code}' -H "X-Warpgate-Token: $(valor DEN_BASTION_CHAVE)" https://127.0.0.1:8889/@warpgate/admin/api/users | grep -q 200 && exit 0
+  curl -sk -o /dev/null -w '%{http_code}' -H @"$CHAVE_DO_BASTION" https://127.0.0.1:8889/@warpgate/admin/api/users | grep -q 200 && exit 0
   sleep 2
 done
 echo "O bastion não respondeu. Veja: docker logs den-bastion" >&2

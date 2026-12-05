@@ -67,9 +67,25 @@ with tempfile.TemporaryDirectory(dir="/var/tmp") as temporaria:
                             "from cryptography.hazmat.primitives import serialization as s; "
                             "print('DEN-COPIA-PRIVADA-' + base64.b64encode(K.generate().private_bytes(s.Encoding.Raw, s.PrivateFormat.Raw, s.NoEncryption())).decode())"],
                            capture_output=True, text=True).stdout
-    (pasta / "outra.txt").write_text(outra)
+    # A mesma parte pública da assinatura: o que se testa aqui é a cifra, que outra chave não abre.
+    assinatura = next((l for l in Path(CHAVE).read_text().splitlines() if l.startswith("DEN-COPIA-ASSINATURA-PUBLICA-")), "")
+    (pasta / "outra.txt").write_text(outra + assinatura + chr(10))
     r = copia("conferir", str(arquivo), "--chave", str(pasta / "outra.txt"))
     registrar("outra chave não abre", r.returncode != 0 and "não confere com esta chave" in r.stderr, r.stderr[-200:])
+
+print("== assinatura")
+registrar("a cópia sai assinada", Path(f"{arquivo}.assinatura").exists())
+with tempfile.TemporaryDirectory(dir="/var/tmp") as temporaria:
+    pasta = Path(temporaria)
+    (pasta / "forjada.den").write_bytes(conteudo)
+    (pasta / "forjada.den.assinatura").write_text(Path(f"{arquivo}.assinatura").read_text()[::-1])
+    r = copia("conferir", str(pasta / "forjada.den"), "--chave", CHAVE)
+    registrar("cópia com assinatura trocada é recusada", r.returncode != 0 and "assinatura" in r.stderr, r.stderr[-200:])
+    (pasta / "forjada.den.assinatura").unlink()
+    r = copia("conferir", str(pasta / "forjada.den"), "--chave", CHAVE)
+    registrar("cópia sem assinatura é recusada (forjar pede a chave que só o root tem)", r.returncode != 0 and "assinatura" in r.stderr, r.stderr[-200:])
+    r = copia("conferir", str(pasta / "forjada.den"), "--chave", CHAVE, "--sem-assinatura")
+    registrar("com --sem-assinatura, dito de propósito, a cópia antiga abre", r.returncode == 0, r.stderr[-200:])
 
 print("== ensaio")
 # Depois da cópia, a instalação segue mudando: o ensaio tem de voltar ao estado da cópia, não ao de agora.

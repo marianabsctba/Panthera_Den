@@ -42,12 +42,21 @@ def ver(request: Request, sessao=Depends(exige(permissoes.VER_SESSOES))):
     return {"eventos": eventos, "regras": regras}
 
 
+# Grupo que tem + ou * dentro e é ele mesmo repetido: (a+)+, (a|aa)*, (\w+\s?)*.
+REPETICAO_ANINHADA = re.compile(r"\((?:[^()\\]|\\.)*(?:[+*]|\{\d*,\d*\})(?:[^()\\]|\\.)*\)(?:[+*]|\{\d*,\d*\})")
+
+
 @rotas.post("/api/regras-de-sessao", status_code=201)
 def criar(dados: NovaRegra, request: Request, sessao=Depends(exige(permissoes.GERIR_GOVERNANCA))):
     try:
         re.compile(dados.padrao, re.IGNORECASE)
     except re.error as erro:
         raise HTTPException(status_code=422, detail=f"O padrão não é uma expressão regular válida: {erro}") from None
+    # O analista roda as regras de todas as organizações: um padrão com repetição dentro de repetição, como (a+)+, leva
+    # tempo exponencial numa linha feita para isso e trava a análise de todo mundo.
+    if REPETICAO_ANINHADA.search(dados.padrao) or len(dados.padrao) > 300:
+        raise HTTPException(status_code=422, detail="O padrão tem repetição dentro de repetição (como (a+)+), ou é longo demais: "
+                                                    "ele travaria a análise. Reescreva sem o grupo repetido.")
     with da_organizacao(request, sessao) as con:
         linha = con.execute("""INSERT INTO regras_de_sessao (organizacao_id, nome, onde, padrao, gravidade, acao, criada_por)
                                VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id""",

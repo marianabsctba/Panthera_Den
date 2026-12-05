@@ -124,7 +124,8 @@ def avaliar(con, portao, sessao, recurso, onde, linhas, regras):
         if not linha:
             continue
         for regra in regras:
-            if regra["onde"] != onde or not regra["expressao"].search(linha):
+            # Linha gigante (um cat de arquivo binário) não precisa ser lida inteira para achar um comando.
+            if regra["onde"] != onde or not regra["expressao"].search(linha[:4000]):
                 continue
             if any(r == regra["id"] and abs(m - momento) <= SEGUNDOS_DO_MESMO_ALERTA for r, m in vistos):
                 continue

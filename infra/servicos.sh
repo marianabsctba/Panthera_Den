@@ -9,7 +9,10 @@ DESTINO="/opt/panthera-den"
 APP="$DESTINO/app"
 PY="$DESTINO/venv/bin/python"
 
-id den-svc >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin den-svc
+# Um usuário por papel: a API (que fala com a rede) não lê os segredos dos trabalhadores, que trocam senhas no cofre.
+for usuario in den-api den-trabalhador; do
+  id "$usuario" >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin "$usuario"
+done
 
 mkdir -p "$APP"
 rm -rf "$APP/api" "$APP/trabalhador"
@@ -25,14 +28,14 @@ chmod -R u=rwX,go=rX "$DESTINO/venv"
 
 # Segredos por serviço: a API não tem a senha do trabalhador, e o trabalhador não tem a do login.
 mkdir -p "$DESTINO/segredos"
-chmod 750 "$DESTINO/segredos"
-chgrp den-svc "$DESTINO/segredos"
+chown root:root "$DESTINO/segredos"
+chmod 711 "$DESTINO/segredos"
 separar() {
   local destino="$1"; shift
   local padrao
   padrao="^($(IFS='|'; echo "$*"))="
   grep -E "$padrao" "$DESTINO/.env" >"$destino.novo"
-  chgrp den-svc "$destino.novo"
+  chgrp "den-$(basename "$destino" .env)" "$destino.novo"
   chmod 640 "$destino.novo"
   mv "$destino.novo" "$destino"
 }
@@ -50,8 +53,8 @@ After=network-online.target docker.service
 Wants=network-online.target
 
 [Service]
-User=den-svc
-Group=den-svc
+User=den-$segredos
+Group=den-$segredos
 Environment=DEN_ENV=$DESTINO/segredos/$segredos.env
 Environment=PYTHONPATH=$APP/$pasta
 Environment=PYTHONDONTWRITEBYTECODE=1
@@ -71,6 +74,12 @@ ProtectControlGroups=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
 CapabilityBoundingSet=
 LimitNOFILE=65536
 
