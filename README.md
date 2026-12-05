@@ -92,6 +92,19 @@ Rodar o mesmo comando de novo atualiza.
 3. Apague o arquivo do primeiro acesso.
 4. Leve `/opt/panthera-den/cofre-recuperacao.json` para fora do servidor e apague daqui: é a recuperação do cofre.
 
+### HSM
+
+O cofre abre por uma chave guardada num HSM, por PKCS#11. No laboratório o HSM é o SoftHSM, que a instalação prepara sozinha. Para um HSM de verdade, antes de rodar o `subir.sh`, crie no HSM uma chave AES-256 não exportável e ponha no `.env`:
+
+```
+DEN_HSM_LIB=/caminho/da/biblioteca/pkcs11.so   # a do fabricante, montada no contêiner do cofre
+DEN_HSM_TOKEN=rótulo-do-token
+DEN_HSM_CHAVE=rótulo-da-chave
+DEN_HSM_PIN=pin-do-usuário
+```
+
+Uma instalação que já existia passa da chave estática para o HSM no próximo `subir.sh`, sem parar o Den; ela precisa do `cofre-recuperacao.json` por um instante (em `/opt/panthera-den` ou no caminho de `DEN_COFRE_RECUPERACAO`).
+
 ### Alta disponibilidade
 
 A instalação já sobe com a API e os trabalhadores em duas cópias (`DEN_COPIAS`), o motor de autorização em duas, o banco com uma reserva que assume sozinha se o primário cair, e o cofre em três nós. A tela **Instalação** mostra o que está de pé. Para trocar o banco de nó numa manutenção, sem perder nada:
@@ -146,7 +159,7 @@ O `infra/laboratorio.sh` sobe um servidor SSH de laboratório em `127.0.0.1:2242
 | `testes/fase0` | entrada pelo provedor, isolamento, perfis, pedidos, motor de autorização, vencimento, desligamento e auditoria |
 | `testes/fase1` | contas no provedor, autenticador obrigatório, chaves de API, acesso privilegiado pelo bastion, senhas no cofre e a rotação delas, bancos PostgreSQL e MySQL, área de trabalho remota e Kubernetes pelo bastion, a descoberta de contas privilegiadas, a retirada de senha com controle duplo, os segredos para aplicações e CI/CD, a análise de sessão em tempo real, as integrações com SIEM, Jira e ServiceNow, o privilégio mínimo nas máquinas (EPM), e uma sessão SSH de verdade, do pedido à gravação arquivada |
 | `testes/fase2` | papéis, entrada e mudança de área, segregação de funções e revisões de acesso |
-| `testes/producao` | cópia de segurança cifrada, cópia estragada recusada e ensaio de restauração; alta disponibilidade, derrubando cada parte com pedidos chegando |
+| `testes/producao` | cópia de segurança cifrada, cópia estragada recusada e ensaio de restauração; alta disponibilidade, derrubando cada parte com pedidos chegando; o cofre aberto pelo HSM e a migração da chave estática para ele |
 
 A console fica em `web/`. Para mexer nela com recarga automática:
 

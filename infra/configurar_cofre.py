@@ -102,6 +102,17 @@ def main():
         time.sleep(2)
     else:
         raise SystemExit("o cofre não ficou ativo. Veja: docker logs den-cofre")
+    # Daqui em diante, escritas: só o nó ativo aceita, e o endereço da borda leva sempre a ele.
+    if valores.get("DEN_COFRE_ENDERECO"):
+        for _ in range(30):
+            try:
+                with urllib.request.urlopen(f"{valores['DEN_COFRE_ENDERECO']}/v1/sys/health", timeout=3) as r:
+                    if r.status == 200:
+                        endereco = valores["DEN_COFRE_ENDERECO"]
+                        break
+            except OSError:
+                pass
+            time.sleep(2)
 
     raiz = valores["DEN_COFRE_RAIZ"]
     montagens = pedir(endereco, "GET", "sys/mounts", token=raiz)

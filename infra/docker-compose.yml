@@ -170,14 +170,18 @@ services:
   # Cofre: as senhas dos servidores que não aceitam chave. Três nós num cluster Raft (infra/cofre/den.hcl): com um fora,
   # os outros seguem. A borda junta os três em 127.0.0.1:8291.
   cofre:
-    image: openbao/openbao:${OPENBAO_VERSAO}
+    image: den-cofre:${OPENBAO_VERSAO}
     container_name: den-cofre
     command: ["server", "-config=/openbao/config/den.hcl"]
+    environment:
+      BAO_HSM_PIN: ${DEN_HSM_PIN}
     ports:
       - "127.0.0.1:8210:8200"
     volumes:
       - ./cofre/den-1.hcl:/openbao/config/den.hcl:ro
       - ./cofre/chave:/openbao/chave:ro
+      # O HSM do laboratório (SoftHSM), o mesmo para os três nós, como um HSM de rede.
+      - den-hsm:/var/lib/softhsm/tokens
       - den-cofre:/openbao/file
     healthcheck: &saude_do_cofre
       test: ["CMD-SHELL", "wget -qO- 'http://127.0.0.1:8200/v1/sys/health?standbyok=true' >/dev/null 2>&1"]
@@ -188,28 +192,36 @@ services:
     networks: [den]
 
   cofre-2:
-    image: openbao/openbao:${OPENBAO_VERSAO}
+    image: den-cofre:${OPENBAO_VERSAO}
     container_name: den-cofre-2
     command: ["server", "-config=/openbao/config/den.hcl"]
+    environment:
+      BAO_HSM_PIN: ${DEN_HSM_PIN}
     ports:
       - "127.0.0.1:8212:8200"
     volumes:
       - ./cofre/den-2.hcl:/openbao/config/den.hcl:ro
       - ./cofre/chave:/openbao/chave:ro
+      # O HSM do laboratório (SoftHSM), o mesmo para os três nós, como um HSM de rede.
+      - den-hsm:/var/lib/softhsm/tokens
       - den-cofre-2:/openbao/file
     healthcheck: *saude_do_cofre
     restart: unless-stopped
     networks: [den]
 
   cofre-3:
-    image: openbao/openbao:${OPENBAO_VERSAO}
+    image: den-cofre:${OPENBAO_VERSAO}
     container_name: den-cofre-3
     command: ["server", "-config=/openbao/config/den.hcl"]
+    environment:
+      BAO_HSM_PIN: ${DEN_HSM_PIN}
     ports:
       - "127.0.0.1:8214:8200"
     volumes:
       - ./cofre/den-3.hcl:/openbao/config/den.hcl:ro
       - ./cofre/chave:/openbao/chave:ro
+      # O HSM do laboratório (SoftHSM), o mesmo para os três nós, como um HSM de rede.
+      - den-hsm:/var/lib/softhsm/tokens
       - den-cofre-3:/openbao/file
     healthcheck: *saude_do_cofre
     restart: unless-stopped
@@ -246,6 +258,7 @@ volumes:
   den-cofre:
   den-cofre-2:
   den-cofre-3:
+  den-hsm:
   den-borda-dados:
   den-borda-config:
 

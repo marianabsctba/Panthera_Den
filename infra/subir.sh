@@ -36,7 +36,8 @@ for comando in docker python3.12 systemctl curl; do
 done
 
 mkdir -p "$DESTINO"
-chmod 700 "$DESTINO"
+# Só o root lista a pasta; os serviços (den-svc) atravessam até o que é deles. O servicos.sh repete isto no fim.
+chmod 711 "$DESTINO"
 cp -r "$BASE/docker-compose.yml" "$BASE/banco" "$DESTINO/"
 
 # Acrescenta só as chaves que faltam, para instalações existentes manterem as senhas.
@@ -186,16 +187,19 @@ bash "$BASE/bastion.sh" "$DESTINO" antes
 
 # Cofre: configuração e chave de abertura. A chave nasce uma vez e nunca é trocada por este script.
 mkdir -p "$DESTINO/cofre/chave"
-# Um arquivo por nó do cluster, com o nome e o endereço dele.
-for n in 1 2 3; do
-  nome=cofre; [ "$n" -gt 1 ] && nome="cofre-$n"
-  sed -e "s/__NO__/$n/" -e "s/__NOME__/$nome/" "$BASE/cofre/den.hcl" >"$DESTINO/cofre/den-$n.hcl"
-done
 rm -f "$DESTINO/cofre/den.hcl"
-[ -f "$DESTINO/cofre/chave/abertura" ] || head -c 32 /dev/urandom >"$DESTINO/cofre/chave/abertura"
+# A imagem do cofre: o OpenBao com o plugin de PKCS#11 e o SoftHSM do laboratório (infra/cofre/Dockerfile).
+docker build -q --build-arg OPENBAO_VERSAO="$(valor OPENBAO_VERSAO)" -t "den-cofre:$(valor OPENBAO_VERSAO)" "$BASE/cofre" >/dev/null
+# Um arquivo de configuração por nó, com o selo de agora; no SoftHSM, o token e a chave nascem aqui na primeira vez.
+python3.12 "$BASE/selo_do_cofre.py" configurar
+# A chave estática só nasce para o cofre que vai usá-la: com o HSM, a chave mora nele.
+if [ ! -f "$DESTINO/cofre/chave/abertura" ] && [ "$(valor DEN_COFRE_SELO_ATUAL || valor DEN_COFRE_SELO || true)" = estatica ]; then
+  head -c 32 /dev/urandom >"$DESTINO/cofre/chave/abertura"
+fi
 chown -R 100:1000 "$DESTINO/cofre"
 chmod 700 "$DESTINO/cofre/chave"
-chmod 400 "$DESTINO/cofre/chave/abertura"
+[ -f "$DESTINO/cofre/chave/abertura" ] && chmod 400 "$DESTINO/cofre/chave/abertura"
+true
 
 cd "$DESTINO"
 compose() { docker compose --env-file .env -p panthera-den "$@"; }
@@ -275,6 +279,10 @@ bash "$BASE/migrar.sh" "$DESTINO/.env"
 bash "$BASE/bastion.sh" "$DESTINO" depois
 python3.12 "$BASE/configurar_provedor.py" "$DESTINO/.env"
 python3.12 "$BASE/configurar_cofre.py" "$DESTINO"
+# A instalação quer o cofre no HSM e ele ainda abre pela chave estática: passa, sem parar (infra/selo_do_cofre.py).
+if [ "$(valor DEN_COFRE_SELO || true)" = hsm ] && [ "$(valor DEN_COFRE_SELO_ATUAL || true)" = estatica ]; then
+  python3.12 "$BASE/selo_do_cofre.py" migrar
+fi
 
 # Loja e modelo do motor de autorização. O modelo é imutável lá: só grava outro se o arquivo mudou.
 FGA="$(valor DEN_FGA_ENDERECO)"; CHAVE_FGA="$(valor DEN_FGA_CHAVE)"

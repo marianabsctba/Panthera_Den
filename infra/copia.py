@@ -7,8 +7,8 @@
     sudo /opt/panthera-den/venv/bin/python infra/copia.py ensaiar ARQUIVO --chave CHAVE
     sudo /opt/panthera-den/venv/bin/python infra/copia.py restaurar ARQUIVO --chave CHAVE --confirmar
 
-A cópia leva tudo o que a célula precisa para voltar: os bancos (Den, provedor e motor), o cofre (o retrato do Raft e a
-chave de abertura), o bastion (configuração, banco e gravações), a autoridade da borda e a configuração da instalação.
+A cópia leva tudo o que a célula precisa para voltar: os bancos (Den, provedor e motor), o cofre (o retrato do Raft e, se
+o cofre abre por chave estática, ela; com o HSM, a chave fica nele e a restauração precisa alcançar o mesmo HSM), o bastion (configuração, banco e gravações), a autoridade da borda e a configuração da instalação.
 Sai cifrada para uma chave pública: a máquina consegue fazer a cópia, mas não abri-la. A chave privada fica fora dela,
 com quem responde pela instalação, e só entra na hora de conferir, ensaiar ou restaurar.
 
@@ -205,7 +205,9 @@ def juntar(pasta, valores):
         rodar("docker", "exec", primario, "pg_dump", "-U", "den_admin", "-Fc", "--create", "-d", base, saida=open(pasta / f"banco/{base}.dump", "wb"))
     (pasta / "cofre").mkdir()
     (pasta / "cofre/retrato.snap").write_bytes(_vault(valores["DEN_COFRE_ENDERECO"], "GET", "sys/storage/raft/snapshot", valores["DEN_COFRE_RAIZ"]))
-    shutil.copy2(DESTINO / "cofre/chave/abertura", pasta / "cofre/abertura")
+    # Com o HSM, a chave do cofre não sai dele: a cópia leva só o retrato, que só abre com o mesmo HSM.
+    if (DESTINO / "cofre/chave/abertura").exists():
+        shutil.copy2(DESTINO / "cofre/chave/abertura", pasta / "cofre/abertura")
     # O bastion: a pasta inteira, com o banco dele copiado pela própria SQLite (consistente mesmo com ele rodando).
     shutil.copytree(DESTINO / "bastion", pasta / "bastion", ignore=shutil.ignore_patterns("*.sqlite3*", "db"))
     (pasta / "bastion/db").mkdir()
@@ -250,7 +252,8 @@ def fazer(args):
             manifesto = {"formato": 1, "feita_em": comecou.isoformat(), "maquina": socket.gethostname(),
                          "versoes": {k: v for k, v in valores.items() if k.endswith("_VERSAO")}, "migracoes": migracoes,
                          "trilhas": trilhas, "contagens": contagens, "partes": partes,
-                         "gravacoes_no_bastion": len(list((pasta / "bastion/recordings").glob("*")))}
+                         "gravacoes_no_bastion": len(list((pasta / "bastion/recordings").glob("*"))),
+                         "selo_do_cofre": "estatica" if (pasta / "cofre/abertura").exists() else "hsm"}
             (pasta / "manifesto.json").write_text(json.dumps(manifesto, indent=1), encoding="utf-8")
             with open(os.open(parcial, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as saida:
                 cifrador = Cifrador(saida, base64.b64decode(publica))
@@ -424,25 +427,35 @@ def ensaiar(args):
             problemas += achados
             detalhes.update(organizacoes=len(trilhas), auditoria=contagens["auditoria"], trilhas_quebradas=sum(1 for t in trilhas.values() if t["quebra"]))
             caminho = senha_para_conferir(con)
-            aviso("Banco conferido. Subindo o cofre do ensaio com a chave de abertura da cópia...")
+            com_hsm = manifesto.get("selo_do_cofre") == "hsm"
+            aviso("Banco conferido. Subindo o cofre do ensaio, " + ("pelo HSM..." if com_hsm else "com a chave de abertura da cópia..."))
             config = pasta / "cofre-ensaio"
             (config / "chave").mkdir(parents=True)
-            shutil.copy2(pasta / "cofre/abertura", config / "chave/abertura")
+            if com_hsm:
+                sys.path.insert(0, str(INFRA))
+                import selo_do_cofre
+                selo = selo_do_cofre.bloco_hsm(valores)
+                montagens = ["-e", f"BAO_HSM_PIN={valores['DEN_HSM_PIN']}", "-v", f"{selo_do_cofre.VOLUME_DO_HSM}:/var/lib/softhsm/tokens"]
+            else:
+                shutil.copy2(pasta / "cofre/abertura", config / "chave/abertura")
+                os.chmod(config / "chave/abertura", 0o444)
+                selo = 'seal "static" {\n  current_key_id = "den-1"\n  current_key = "file:///openbao/chave/abertura"\n}\n'
+                montagens = []
             (config / "den.hcl").write_text(
                 'storage "raft" {\n  path = "/openbao/file"\n  node_id = "den-ensaio"\n}\n'
-                'listener "tcp" {\n  address = "127.0.0.1:8200"\n  tls_disable = true\n}\n'
-                'seal "static" {\n  current_key_id = "den-1"\n  current_key = "file:///openbao/chave/abertura"\n}\n'
-                'api_addr = "http://127.0.0.1:8200"\ncluster_addr = "http://127.0.0.1:8201"\ndisable_mlock = true\n', encoding="utf-8")
+                'listener "tcp" {\n  address = "127.0.0.1:8200"\n  tls_disable = true\n}\n' + selo +
+                'api_addr = "http://127.0.0.1:8200"\ncluster_addr = "http://127.0.0.1:8201"\n', encoding="utf-8")
             os.chmod(config, 0o755)
             os.chmod(config / "chave", 0o755)
-            os.chmod(config / "chave/abertura", 0o444)
+            # O cofre do ensaio não tem rede; com o HSM do laboratório, ele usa o mesmo token (num HSM de rede, a mesma rede dele).
             rodar("docker", "run", "-d", "--name", cofre_c, "--network", "none", "-v", f"{config}:/openbao/config:ro",
-                  "-v", f"{config / 'chave'}:/openbao/chave:ro", f"openbao/openbao:{valores['OPENBAO_VERSAO']}",
+                  "-v", f"{config / 'chave'}:/openbao/chave:ro", *montagens, f"den-cofre:{valores['OPENBAO_VERSAO']}",
                   "server", "-config=/openbao/config/den.hcl")
             bao = restaurar_cofre(cofre_c, pasta, copia_env["DEN_COFRE_RAIZ"])
             if caminho and bao("read", "-format=json", caminho, token=copia_env["DEN_COFRE_RAIZ"], aceitar_erro=True).returncode != 0:
                 problemas.append("o cofre restaurado não tem a senha de um recurso que o banco diz estar gravada")
             detalhes["senha_conferida"] = bool(caminho)
+            detalhes["selo_do_cofre"] = "hsm" if com_hsm else "estatica"
             problemas += conferir_bastion(pasta, manifesto)
             detalhes["gravacoes_no_bastion"] = manifesto["gravacoes_no_bastion"]
     except Exception as erro:
@@ -455,7 +468,8 @@ def ensaiar(args):
     quebradas = detalhes["trilhas_quebradas"]
     aviso(f"Ensaio de restauração passou: {detalhes['organizacoes']} organizações com a trilha no mesmo estado e a mesma cabeça da cópia"
           f"{f' ({quebradas} já estavam quebradas na instalação, e continuam quebradas no mesmo ponto)' if quebradas else ''}, "
-          f"{detalhes['auditoria']} registros de auditoria, cofre aberto com a chave da cópia"
+          f"{detalhes['auditoria']} registros de auditoria, cofre aberto "
+          f"{'pelo HSM' if detalhes.get('selo_do_cofre') == 'hsm' else 'com a chave da cópia'}"
           f"{' e lendo a senha de um recurso' if detalhes.get('senha_conferida') else ''}, bastion íntegro.")
 
 
@@ -497,7 +511,7 @@ def restaurar(args):
         if (DESTINO / "docker-compose.yml").exists() and (DESTINO / ".env").exists():
             rodar(*compose, "down", aceitar_erro=True)
         DESTINO.mkdir(parents=True, exist_ok=True)
-        os.chmod(DESTINO, 0o700)
+        os.chmod(DESTINO, 0o711)
         for nome in CONFIGURACAO:
             origem, alvo = pasta / "configuracao" / nome, DESTINO / nome
             if not origem.exists():
@@ -512,10 +526,16 @@ def restaurar(args):
                          "DEN_BANCO_ENDERECO": f"127.0.0.1:{ler_env().get('DEN_BANCO_PORTA', '5455')}"})
         rodar("chown", "-R", "1000:0", str(DESTINO / "keycloak"))
         (DESTINO / "cofre/chave").mkdir(parents=True, exist_ok=True)
-        shutil.copy2(pasta / "cofre/abertura", DESTINO / "cofre/chave/abertura")
+        if (pasta / "cofre/abertura").exists():
+            shutil.copy2(pasta / "cofre/abertura", DESTINO / "cofre/chave/abertura")
+            os.chmod(DESTINO / "cofre/chave/abertura", 0o400)
+        # O cofre volta com o selo da cópia: o HSM (que precisa ser o mesmo, e é preservado aqui) ou a chave estática.
+        _definir_no_env({"DEN_COFRE_SELO_ATUAL": manifesto.get("selo_do_cofre", "estatica")})
+        rodar("docker", "build", "-q", "--build-arg", f"OPENBAO_VERSAO={ler_env()['OPENBAO_VERSAO']}", "-t",
+              f"den-cofre:{ler_env()['OPENBAO_VERSAO']}", str(INFRA / "cofre"))
+        rodar("python3.12", str(INFRA / "selo_do_cofre.py"), "configurar")
         rodar("chown", "-R", "100:1000", str(DESTINO / "cofre"))
         os.chmod(DESTINO / "cofre/chave", 0o700)
-        os.chmod(DESTINO / "cofre/chave/abertura", 0o400)
         if (DESTINO / "bastion").exists():
             shutil.rmtree(DESTINO / "bastion")
         shutil.copytree(pasta / "bastion", DESTINO / "bastion")
