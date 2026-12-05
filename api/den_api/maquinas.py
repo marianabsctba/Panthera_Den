@@ -126,8 +126,10 @@ def criar_federacao(identidade_id: UUID, dados: NovaFederacao, request: Request,
     """Sem regra, qualquer pipeline daquele provedor entraria como esta máquina: pelo menos uma regra é obrigatória,
     e uma regra só com * não conta."""
     regras = {k.strip(): v.strip() for k, v in dados.regras.items() if k.strip()}
-    if not regras or all(set(v) <= {"*"} for v in regras.values()):
-        raise HTTPException(status_code=422, detail="Diga ao menos uma informação do token que tem de bater (o repositório, por exemplo).")
+    if not regras or not any("*" not in v and "?" not in v for v in regras.values()):
+        # Com só curingas, "minha-org*" aceita o repositório "minha-org-de-outra-pessoa": uma regra precisa ser exata.
+        raise HTTPException(status_code=422, detail="Diga ao menos uma informação do token que tem de bater exatamente, sem * nem ? "
+                                                    "(o repositório inteiro, ou o id dele, por exemplo).")
     # O Den vai buscar as chaves públicas no emissor: endereço de dentro da máquina ou da rede, só o do próprio Den.
     if dados.emissor.rstrip("/") != request.app.state.provedor.emissor:
         motivo = destinos.conferir_url(dados.emissor)

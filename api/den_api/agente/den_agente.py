@@ -25,6 +25,7 @@ import re
 import shutil
 import socket
 import ssl
+import stat
 import struct
 import subprocess
 import sys
@@ -32,6 +33,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 VERSAO = "1.0"
 CONFIG = "/etc/den-agente/agente.json"
@@ -107,8 +109,35 @@ class Den:
 
 # ------------------------------------------------------------------ o sudo
 
+def programa_seguro(caminho):
+    """O caminho real do programa, se só o root pode trocá-lo: o arquivo e cada pasta acima dele são do root e ninguém
+    mais escreve neles. Senão, None: um programa que a própria pessoa pode trocar, aprovado, vira root na mão dela."""
+    real = os.path.realpath(caminho)
+    try:
+        partes = [real] + [str(p) for p in Path(real).parents]
+        for item in partes:
+            info = os.stat(item)
+            if info.st_uid != 0 or info.st_mode & 0o022:
+                return None
+        info = os.stat(real)
+        if not stat.S_ISREG(info.st_mode):
+            return None
+    except OSError:
+        return None
+    return real
+
+
+def resumo_do_programa(caminho):
+    h = hashlib.sha256()
+    with open(caminho, "rb") as f:
+        for bloco in iter(lambda: f.read(1 << 20), b""):
+            h.update(bloco)
+    return h.hexdigest()
+
+
 def linha_de_sudo(usuarios, comando, subprocessos, ate=None):
-    """Uma linha do sudoers, ou None se algo não passar na conferência."""
+    """Uma linha do sudoers, ou None se algo não passar na conferência. O programa vai pelo caminho real e com o resumo
+    dele: trocado o arquivo, a linha deixa de valer."""
     quem = []
     for u in usuarios:
         if u == "*":
@@ -120,6 +149,10 @@ def linha_de_sudo(usuarios, comando, subprocessos, ate=None):
     partes = comando.split()
     if not partes or not CAMINHO.match(partes[0]) or not all(ARGUMENTO.match(a) for a in partes[1:]):
         return None
+    real = programa_seguro(partes[0])
+    if not real or not CAMINHO.match(real):
+        return None
+    partes[0] = f"sha256:{resumo_do_programa(real)} {real}"
     if len(partes) == 1:
         partes.append('""')  # sem argumentos quer dizer sem argumentos
     opcoes = ""
@@ -138,11 +171,16 @@ def sem_quebra(texto):
 def montar_sudoers(politica, removidos=()):
     linhas = ["# Escrito pelo agente do Panthera Den. Não edite: o agente reescreve a cada volta.",
               f"Defaults logfile={LOG_DO_SUDO}, log_format=json"]
-    # Quem saiu do grupo e ainda tem uma sessão aberta leva o grupo antigo nela até entrar de novo. No sudo vale a última
-    # linha que bate: este arquivo vem depois dos outros, e a negação vem antes das regras do Den.
-    for usuario in sorted({item.split(":", 1)[0] for item in removidos}):
-        if USUARIO.match(usuario):
-            linhas += [f"{usuario} ALL=(ALL:ALL) !ALL"]
+    # No sudo vale a última linha que bate, e este arquivo vem depois dos outros. No modo aplicar, a negação geral vem
+    # antes das regras do Den: o sudo de outra origem (grupo, cloud-init, conta direta, sessão aberta com o grupo antigo)
+    # deixa de valer para todos, menos o root e as contas de exceção.
+    if politica.get("modo") == "aplicar":
+        fora = ["root"] + sorted(u for u in politica.get("excecoes", []) if USUARIO.match(u))
+        linhas += ["ALL, " + ", ".join(f"!{u}" for u in fora) + " ALL=(ALL:ALL) !ALL"]
+    else:
+        for usuario in sorted({item.split(":", 1)[0] for item in removidos}):
+            if USUARIO.match(usuario):
+                linhas += [f"{usuario} ALL=(ALL:ALL) !ALL"]
     for r in politica.get("regras", []):
         linha = linha_de_sudo(r.get("usuarios", []), r.get("comando", ""), bool(r.get("subprocessos")))
         if linha:
@@ -296,6 +334,7 @@ class Agente:
         self.estado = ler_json(ESTADO, {})
         self.politica = self.estado.get("politica") or {}
         self.acordar = threading.Event()
+        self.pedidos_por_conta = {}
         self.trava = threading.Lock()
 
     def atender(self, conexao):
@@ -320,6 +359,12 @@ class Agente:
 
     def responder(self, pedido, usuario, grupos):
         if pedido.get("acao") == "pedir":
+            # No máximo dez pedidos por minuto de cada conta: o soquete é aberto a todas.
+            agora = time.monotonic()
+            recentes = [t for t in self.pedidos_por_conta.get(usuario, []) if agora - t < 60]
+            if len(recentes) >= 10:
+                return {"erro": "Pedidos demais em pouco tempo. Espere um minuto."}
+            self.pedidos_por_conta[usuario] = recentes + [agora]
             codigo, corpo = self.den.chamar("POST", "/api/v1/epm/pedidos", {"usuario": usuario, "grupos": grupos,
                                                                            "comando": str(pedido.get("comando", ""))[:400],
                                                                            "motivo": str(pedido.get("motivo", ""))[:1000]})
@@ -354,9 +399,20 @@ class Agente:
         servidor.bind(SOCKET)
         os.chmod(SOCKET, 0o666)
         servidor.listen(16)
+        vagas = threading.BoundedSemaphore(16)
+
+        def atender_com_vaga(conexao):
+            try:
+                self.atender(conexao)
+            finally:
+                vagas.release()
+
         while True:
             conexao, _ = servidor.accept()
-            threading.Thread(target=self.atender, args=(conexao,), daemon=True).start()
+            if not vagas.acquire(blocking=False):
+                conexao.close()
+                continue
+            threading.Thread(target=atender_com_vaga, args=(conexao,), daemon=True).start()
 
     # -------------------------------------------------------------- a volta
 
@@ -436,10 +492,14 @@ def instalar(args):
         sys.exit("Rode como root.")
     if not shutil.which("visudo"):
         sys.exit("Esta máquina não tem sudo instalado.")
+    if not args.den.startswith("https://"):
+        sys.exit("O endereço do Den precisa ser HTTPS: a política dele vira regra do sudo desta máquina.")
     config = {"den": args.den, "ca": args.ca}
     nome = args.nome or socket.gethostname().split(".")[0]
-    codigo, corpo = Den(config).chamar("POST", "/api/v1/epm/registrar", {"chave": args.chave, "nome": nome, "sistema": sistema(), "versao": VERSAO},
-                                       autenticado=False)
+    # Reinstalar na mesma máquina: a credencial de agora prova que é ela, e o Den troca o registro sem recusar o nome.
+    atual = ler_json(CONFIG, {}).get("credencial")
+    codigo, corpo = Den(config).chamar("POST", "/api/v1/epm/registrar", {"chave": args.chave, "nome": nome, "sistema": sistema(), "versao": VERSAO,
+                                                                        "credencial_atual": atual}, autenticado=False)
     if codigo != 201:
         sys.exit(f"O Den recusou o registro: {corpo.get('detail')}")
     config.update(credencial=corpo["credencial"], estacao_id=corpo["estacao_id"], nome=nome)

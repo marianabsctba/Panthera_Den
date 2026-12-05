@@ -88,7 +88,7 @@ try:
                                                       "alvo_porta": dados["porta"], "alvo_usuario": "den_dba", "alvo_protocolo": protocolo,
                                                       "alvo_banco": "loja", "alvo_autenticacao": "senha", "rotacao_dias": 30,
                                                       # O MySQL do laboratório usa certificado próprio.
-                                                      "alvo_conferir_certificado": protocolo != "mysql"})
+                                                      "alvo_conferir_certificado": False})
         registrar(f"{dados['rotulo']} entra no catálogo atrás do bastion", r.status_code == 201, r.text)
         recursos[protocolo] = r.json()["id"]
         api(admin, "PUT", f"/api/recursos/{recursos[protocolo]}/credencial", json={"senha": senhas[protocolo]})
@@ -165,7 +165,7 @@ try:
 
     print("== falha")
     quebrado = api(admin, "POST", "/api/recursos", json={"tipo": "banco", "nome": f"pg-errado-{RODADA}", "alvo_host": "127.0.0.1", "alvo_porta": 5462,
-                                                          "alvo_usuario": "den_dba", "alvo_protocolo": "postgres", "alvo_autenticacao": "senha"}).json()["id"]
+                                                          "alvo_usuario": "den_dba", "alvo_protocolo": "postgres", "alvo_autenticacao": "senha", "alvo_conferir_certificado": False}).json()["id"]
     api(admin, "PUT", f"/api/recursos/{quebrado}/credencial", json={"senha": "nao-e-esta-1A"})
     api(admin, "POST", f"/api/recursos/{quebrado}/trocar-senha")
     falhou = esperar(lambda: (u := ultima(quebrado)) is not None and u["erro"] is not None, 60)

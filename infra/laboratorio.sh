@@ -37,8 +37,15 @@ docker run -d --name den-laboratorio --restart unless-stopped -p 127.0.0.1:2242:
   lscr.io/linuxserver/openssh-server:latest >/dev/null
 
 docker rm -f den-lab-postgres den-lab-mysql den-lab-rdp den-lab-k3s >/dev/null 2>&1 || true
-docker run -d --name den-lab-postgres --restart unless-stopped -p 127.0.0.1:5462:5432 \
-  -e POSTGRES_USER=den_dba -e POSTGRES_PASSWORD="$SENHA_PG" -e POSTGRES_DB=loja postgres:18-alpine >/dev/null
+# O PostgreSQL do laboratório fala TLS, com certificado próprio (o Den não troca senha de banco sem TLS).
+mkdir -p "$DESTINO/laboratorio-pg"
+[ -f "$DESTINO/laboratorio-pg/servidor.key" ] || openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650 \
+  -subj "/CN=den-lab-postgres" -addext "subjectAltName=IP:127.0.0.1,DNS:localhost" \
+  -keyout "$DESTINO/laboratorio-pg/servidor.key" -out "$DESTINO/laboratorio-pg/servidor.crt" 2>/dev/null
+chown -R 70:70 "$DESTINO/laboratorio-pg"; chmod 600 "$DESTINO/laboratorio-pg/servidor.key"
+docker run -d --name den-lab-postgres --restart unless-stopped -p 127.0.0.1:5462:5432 -v "$DESTINO/laboratorio-pg:/tls:ro" \
+  -e POSTGRES_USER=den_dba -e POSTGRES_PASSWORD="$SENHA_PG" -e POSTGRES_DB=loja postgres:18-alpine \
+  -c ssl=on -c ssl_cert_file=/tls/servidor.crt -c ssl_key_file=/tls/servidor.key >/dev/null
 docker run -d --name den-lab-mysql --restart unless-stopped -p 127.0.0.1:3316:3306 \
   -e MYSQL_ROOT_PASSWORD="$RAIZ_MY" -e MYSQL_USER=den_dba -e MYSQL_PASSWORD="$SENHA_MY" -e MYSQL_DATABASE=loja mysql:8.4 >/dev/null
 docker run -d --name den-lab-rdp --restart unless-stopped -p 127.0.0.1:23389:3389 --shm-size 1g scottyhardy/docker-remote-desktop:latest >/dev/null

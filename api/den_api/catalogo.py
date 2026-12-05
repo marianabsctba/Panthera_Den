@@ -1,6 +1,7 @@
 """Catálogo: identidades (pessoas, máquinas e agentes de IA), recursos e os direitos que se pede em cada um."""
 
 import logging
+import re
 from datetime import timedelta
 from typing import Literal
 from uuid import UUID
@@ -62,7 +63,7 @@ def listar_identidades(request: Request, tipo: str = "", busca: str = "", depois
     onde = ("WHERE " + " AND ".join(filtros)) if filtros else ""
     with da_organizacao(request, sessao) as con:
         linhas = con.execute(f"""
-            SELECT i.id, i.tipo, i.nome, i.email, i.externo_id, i.perfil, i.estado, i.expira_em, i.finalidade, i.criada_em,
+            SELECT i.id, i.tipo, i.nome, i.email, i.externo_id, i.perfil, i.estado, i.expira_em, i.finalidade, i.criada_em, i.contas_linux,
                    i.departamento, i.cargo, i.gestor_id, g.nome AS gestor,
                    d.id AS dono_id, d.nome AS dono, d.estado AS estado_do_dono,
                    (SELECT count(*) FROM concessoes c WHERE c.identidade_id = i.id AND c.revogada_em IS NULL) AS acessos
@@ -130,6 +131,29 @@ def criar_identidade(dados: NovaIdentidade, request: Request, sessao=Depends(exi
                  "conta_nova_no_provedor": senha is not None, "vinculo_pendente": vinculo is not None})
     # A senha temporária, ou o código de vínculo, aparece uma vez só, para quem criou entregar à pessoa. O Den não guarda.
     return {**linha, "senha_temporaria": senha, "codigo_de_vinculo": vinculo}
+
+
+class ContasLinux(BaseModel):
+    contas: list[str] = Field(max_length=20)
+
+
+@rotas.put("/api/identidades/{identidade_id}/contas-linux")
+def mudar_contas_linux(identidade_id: UUID, dados: ContasLinux, request: Request, sessao=Depends(exige(permissoes.GERIR_IDENTIDADES))):
+    """As contas Linux da pessoa, para o controle duplo do EPM: ela não aprova pedido que veio de uma conta dela. Quem
+    aprova não mexe nas próprias contas (tiraria a conta da lista para se aprovar)."""
+    if identidade_id == sessao["identidade_id"]:
+        raise HTTPException(status_code=422, detail="Peça a outra pessoa administradora para mudar as suas contas.")
+    contas = sorted({c.strip() for c in dados.contas if c.strip()})
+    errada = next((c for c in contas if not re.fullmatch(r"[a-z_][a-z0-9_.-]{0,31}", c)), None)
+    if errada:
+        raise HTTPException(status_code=422, detail=f"{errada!r} não é um nome de conta Linux.")
+    with da_organizacao(request, sessao) as con:
+        alvo = con.execute("UPDATE identidades SET contas_linux = %s, atualizada_em = now() WHERE id = %s AND tipo = 'pessoa' RETURNING nome",
+                           (contas, identidade_id)).fetchone()
+        if not alvo:
+            raise HTTPException(status_code=404)
+        auditar(con, request, sessao, "identidade.contas_linux", "identidade", identidade_id, {"pessoa": alvo["nome"], "contas": contas})
+    return {"contas": contas}
 
 
 @rotas.post("/api/identidades/{identidade_id}/estado")
@@ -293,8 +317,13 @@ def criar_direito(recurso_id: UUID, dados: NovoDireito, request: Request, sessao
     if dados.privilegiado and (not dados.exige_aprovacao or not dados.horas_maximas or dados.horas_maximas > 12):
         raise HTTPException(status_code=422, detail="Acesso privilegiado sempre passa por aprovação e dura no máximo 12 horas.")
     with da_organizacao(request, sessao) as con:
-        if not con.execute("SELECT 1 FROM recursos WHERE id = %s", (recurso_id,)).fetchone():
+        recurso = con.execute("SELECT alvo_host FROM recursos WHERE id = %s", (recurso_id,)).fetchone()
+        if not recurso:
             raise HTTPException(status_code=404)
+        if recurso["alvo_host"] and not dados.exige_aprovacao:
+            # Entrar no servidor, no banco ou no cluster pelo bastion passa sempre por outra pessoa: sem isto, quem
+            # administra o catálogo criaria um direito sem aprovação e se daria o acesso sozinho.
+            raise HTTPException(status_code=422, detail="Acesso pelo bastion sempre passa por aprovação de outra pessoa.")
         try:
             with con.transaction():
                 linha = con.execute(

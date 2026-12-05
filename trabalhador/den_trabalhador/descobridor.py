@@ -86,7 +86,8 @@ def contas_linux(recurso, senha, portao):
 
 
 def contas_postgres(recurso, senha):
-    with troca_banco._postgres(recurso["alvo_host"], recurso["alvo_porta"], recurso["alvo_usuario"], senha, recurso["alvo_banco"]) as con:
+    with troca_banco._postgres(recurso["alvo_host"], recurso["alvo_porta"], recurso["alvo_usuario"], senha, recurso["alvo_banco"],
+                               recurso["alvo_conferir_certificado"]) as con:
         papeis = con.execute("""SELECT rolname, rolsuper, rolcreaterole, rolcreatedb, rolreplication, rolbypassrls, rolcanlogin, rolvaliduntil
                                   FROM pg_roles WHERE rolname !~ '^pg_' ORDER BY rolname""").fetchall()
     contas = []
@@ -105,7 +106,8 @@ PRIVILEGIOS_MYSQL = {"Super_priv": "SUPER", "Grant_priv": "repassa privilégios"
 
 
 def contas_mysql(recurso, senha):
-    con = troca_banco._mysql(recurso["alvo_host"], recurso["alvo_porta"], recurso["alvo_usuario"], senha, recurso["alvo_banco"])
+    con = troca_banco._mysql(recurso["alvo_host"], recurso["alvo_porta"], recurso["alvo_usuario"], senha, recurso["alvo_banco"],
+                             recurso["alvo_conferir_certificado"])
     try:
         with con.cursor() as cursor:
             try:

@@ -93,10 +93,10 @@ def executar(item, cofre_, portao):
             troca.trocar(*destino, atual, nova, conhecidas)
     else:
         def abre(senha):
-            troca_banco.entrar(item["alvo_protocolo"], *destino, senha, item["alvo_banco"])
+            troca_banco.entrar(item["alvo_protocolo"], *destino, senha, item["alvo_banco"], item["alvo_conferir_certificado"])
 
         def trocar(atual, nova):
-            troca_banco.trocar(item["alvo_protocolo"], *destino, atual, nova, item["alvo_banco"])
+            troca_banco.trocar(item["alvo_protocolo"], *destino, atual, nova, item["alvo_banco"], item["alvo_conferir_certificado"])
     atual = guardado["senha"]
     # Sobrou uma troca pela metade? Se a senha "em troca" abre o servidor, ela já é a que vale.
     if guardado.get("senha_em_troca"):
@@ -111,8 +111,9 @@ def executar(item, cofre_, portao):
     try:
         trocar(atual, nova)
     except Exception as erro:
-        # Não trocou: a atual continua valendo e volta a ser a única no cofre.
-        cofre_.guardar(org, recurso, atual)
+        # Não se sabe se o destino trocou (a falha pode ter vindo depois da troca, na conferência): as duas ficam no cofre,
+        # e a próxima volta descobre qual abre. Jogar a nova fora trancaria a conta se o destino já estivesse com ela.
+        cofre_.guardar(org, recurso, atual, senha_em_troca=nova)
         return _explicar(erro)
     cofre_.guardar(org, recurso, nova)
     return None
@@ -125,7 +126,7 @@ def uma_volta(banco, cofre_, portao):
     while True:
         with banco.connection() as con, con.transaction():
             item = con.execute("""SELECT x.id, x.organizacao_id, x.recurso_id, x.motivo, x.tentativas, r.alvo_host, r.alvo_porta, r.alvo_usuario,
-                                         r.alvo_protocolo, r.alvo_banco, r.nome
+                                         r.alvo_protocolo, r.alvo_banco, r.alvo_conferir_certificado, r.nome
                                     FROM rotacoes x JOIN recursos r ON r.id = x.recurso_id
                                    WHERE x.estado = 'pendente' AND x.proxima_em <= now()
                                      AND NOT EXISTS (SELECT 1 FROM retiradas t WHERE t.recurso_id = x.recurso_id AND t.estado = 'em_uso')

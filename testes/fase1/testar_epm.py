@@ -9,9 +9,11 @@ encerra, e no fim desliga a máquina no Den, que devolve tudo como estava.
 """
 
 import json
+import re
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 import httpx
@@ -115,8 +117,9 @@ try:
     registrar("só com os argumentos da regra", sudo("beto", "/usr/bin/cat", "/etc/gshadow").returncode != 0)
     registrar("regra sem argumentos vale só sem argumentos", sudo("beto", "/usr/bin/whoami").stdout.strip() == "root"
               and sudo("beto", "/usr/bin/whoami", "--version").returncode != 0)
-    registrar("a regra entra no sudo sem deixar abrir outro programa (NOEXEC)",
-              "NOPASSWD:NOEXEC: /usr/bin/cat /etc/shadow" in na_maquina("root", "cat", "/etc/sudoers.d/zz-den-agente").stdout)
+    sudoers = na_maquina("root", "cat", "/etc/sudoers.d/zz-den-agente").stdout
+    registrar("a regra entra no sudo sem deixar abrir outro programa (NOEXEC) e presa ao resumo do programa (sha256)",
+              re.search(r"NOPASSWD:NOEXEC: sha256:[0-9a-f]{64} /usr/bin/cat /etc/shadow", sudoers) is not None, sudoers[-400:])
     registrar("o uso vai para o Den com a regra que valeu",
               esperar(lambda: (e := evento("beto", "/usr/bin/cat /etc/shadow", "permitido")) and e["origem"] == "regra" and e["por"] == "ler-shadow", 30))
     api(admin, "POST", f"/api/epm/regras/{whoami}/ligar", json={"ativa": False})
@@ -129,8 +132,18 @@ try:
     registrar("o agente tira o sudo permanente de ana e conta ao Den", esperar(lambda: estacao()["removidos"] == ["ana:sudo"], 30), estacao())
     registrar("ana sai do grupo sudo na máquina", "sudo" not in na_maquina("root", "id", "-nG", "ana").stdout.split())
     registrar("ana não usa mais o sudo", sudo("ana", "/usr/bin/id", "-u").returncode != 0)
-    registrar("nem numa sessão aberta antes, que ainda leva o grupo antigo: o sudo do Den nega tudo a ela antes das regras",
-              "ana ALL=(ALL:ALL) !ALL" in na_maquina("root", "cat", "/etc/sudoers.d/zz-den-agente").stdout)
+    registrar("nem por outra linha do sudo, nem numa sessão aberta antes: o Den nega tudo a quem não é exceção, antes das regras dele",
+              "ALL, !root, !carla ALL=(ALL:ALL) !ALL" in na_maquina("root", "cat", "/etc/sudoers.d/zz-den-agente").stdout)
+    na_maquina("root", "sh", "-c", "echo 'beto ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/50-por-fora && chmod 440 /etc/sudoers.d/50-por-fora")
+    registrar("sudo que alguém pôs por fora do Den não vale no modo aplicar", sudo("beto", "/usr/bin/id", "-u").returncode != 0)
+    na_maquina("root", "rm", "-f", "/etc/sudoers.d/50-por-fora")
+    na_maquina("root", "sh", "-c", "cp /usr/bin/id /tmp/meu-id && chown beto /tmp/meu-id")
+    r = api(admin, "POST", "/api/epm/regras", json={"nome": f"fora-{RODADA}", "comando": "/tmp/meu-id", "usuarios": ["beto"], "acao": "elevar"})
+    time.sleep(15)
+    registrar("programa que a própria pessoa pode trocar não entra no sudo, mesmo com regra", r.status_code == 201
+              and "/tmp/meu-id" not in na_maquina("root", "cat", "/etc/sudoers.d/zz-den-agente").stdout and sudo("beto", "/tmp/meu-id").returncode != 0)
+    api(admin, "DELETE", f"/api/epm/regras/{r.json()['id']}")
+    na_maquina("root", "rm", "-f", "/tmp/meu-id")
     registrar("carla, exceção, continua com o sudo", sudo("carla", "/usr/bin/id", "-u").stdout.strip() == "0")
     registrar("o uso da exceção vai marcado como exceção", esperar(lambda: (e := evento("carla", "/usr/bin/id -u", "permitido")) and e["origem"] == "excecao", 30))
 
@@ -204,7 +217,8 @@ try:
     print("== panorama e auditoria")
     numeros = api(admin, "GET", "/api/panorama").json()
     registrar("o panorama conta as recusas do sudo", numeros["sudo_recusado"] >= 2 and "elevacoes_pendentes" in numeros, numeros)
-    acoes = {l["acao"] for l in api(admin, "GET", "/api/auditoria").json()["itens"]}
+    # A trilha inteira desta organização (a tela mostra as 100 mais novas).
+    acoes = {l["acao"] for l in banco.execute("SELECT DISTINCT acao FROM auditoria WHERE organizacao_id = %s", (org,)).fetchall()}
     registrar("a auditoria conta a história inteira", {"elevacao.estacao_registrada", "elevacao.usada", "elevacao.recusada", "elevacao.pedida",
                                                          "elevacao.aprovada", "elevacao.encerrada", "elevacao.sudo_permanente",
                                                          "elevacao.fim_do_prazo"} <= acoes, sorted(a for a in acoes if a.startswith("elevacao")))

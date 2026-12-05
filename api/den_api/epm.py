@@ -52,6 +52,12 @@ ABREM_SHELL = {
     "awk", "gawk", "mawk", "find", "xargs", "nohup", "nice", "timeout", "script", "busybox", "chroot", "nsenter", "systemd-run",
     "crontab", "docker", "podman", "ssh", "git", "tclsh", "expect", "gdb", "strace",
 }
+# Programas que gravam arquivos como root: elevar um deles também dá root na prática (gravar no /etc/sudoers.d, no
+# /etc/passwd). Pedido e regra aceitam, com aviso para quem aprova.
+GRAVAM_COMO_ROOT = {"tee", "cp", "mv", "dd", "install", "rsync", "chmod", "chown", "chgrp", "ln", "truncate", "sed", "visudo", "passwd",
+                    "useradd", "usermod", "groupadd", "gpasswd", "mount", "tar", "unzip", "zip", "curl", "wget", "scp", "systemctl", "journalctl"}
+# Pastas do sistema, de onde um pedido pode vir. Programa em pasta da pessoa, ela troca depois de aprovado.
+PASTAS_DO_SISTEMA = ("/usr/bin/", "/usr/sbin/", "/bin/", "/sbin/", "/usr/local/bin/", "/usr/local/sbin/", "/usr/libexec/")
 # Estes nem regra aceita: é o shell em si.
 SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "csh", "tcsh", "fish", "su", "sudo", "doas", "busybox"}
 
@@ -79,7 +85,11 @@ def normalizar_comando(comando, curingas):
         raise ValueError("O comando começa pelo caminho completo do programa, como /usr/bin/systemctl.")
     if len(partes) > 31:
         raise ValueError("Comando com argumentos demais.")
-    for argumento in partes[1:]:
+    for n, argumento in enumerate(partes[1:], 1):
+        # Curinga só como o último argumento, sozinho: no sudo o * casa também espaço e barra, e no meio de um argumento
+        # (/var/log/*) ele aceita /var/log/../../etc/shadow.
+        if curingas and ("*" in argumento or "?" in argumento) and (argumento != "*" or n != len(partes) - 1):
+            raise ValueError("Use * só como o último argumento, sozinho (ele aceita qualquer coisa, até mais de um argumento).")
         if not ARGUMENTO.match(argumento):
             raise ValueError(f"O argumento {argumento[:40]!r} tem um caractere que o sudo trataria como regra. "
                              "Use letras, números e . _ / @ % + -" + (", e * ou ? onde qualquer valor serve." if curingas else "."))
@@ -88,8 +98,19 @@ def normalizar_comando(comando, curingas):
     return " ".join(partes)
 
 
+def _programa(comando):
+    """O nome do programa sem versão nem variante: python3.12, perl5.36 e vim.basic contam como python, perl e vim."""
+    nome = comando.split()[0].rsplit("/", 1)[-1].lower()
+    return re.sub(r"(\.[a-z]+|[0-9.]+)$", "", re.sub(r"[0-9.]+$", "", nome)) or nome
+
+
 def abre_shell(comando):
-    return comando.split()[0].rsplit("/", 1)[-1] in ABREM_SHELL
+    nome = comando.split()[0].rsplit("/", 1)[-1].lower()
+    return nome in ABREM_SHELL or _programa(comando) in ABREM_SHELL
+
+
+def da_root_na_pratica(comando):
+    return abre_shell(comando) or _programa(comando) in GRAVAM_COMO_ROOT
 
 
 def _bate_comando(padrao, comando):
@@ -130,7 +151,8 @@ def ver(request: Request, sessao=Depends(exige_uma(permissoes.VER_SESSOES, permi
         regras = con.execute("""SELECT id, nome, comando, usuarios, estacoes, acao, subprocessos, ativa, criada_por, criada_em
                                   FROM regras_de_elevacao ORDER BY acao, nome""").fetchall()
         pedidos = con.execute(
-            """SELECT p.id, p.estacao_id, e.nome AS estacao, p.usuario, p.comando, p.motivo, p.estado, p.pedido_em, p.decidido_por, p.decidido_em,
+            """SELECT p.id, p.estacao_id, e.nome AS estacao, p.usuario, p.comando,
+                      (SELECT i.nome FROM identidades i WHERE p.usuario = ANY(i.contas_linux) AND i.tipo = 'pessoa' LIMIT 1) AS pessoa, p.motivo, p.estado, p.pedido_em, p.decidido_por, p.decidido_em,
                       p.motivo_da_decisao, p.minutos, p.valido_ate, p.encerrado_por,
                       (SELECT count(*) FROM eventos_de_elevacao v WHERE v.origem = 'pedido' AND v.origem_id = p.id) AS usos
                  FROM pedidos_de_elevacao p JOIN estacoes e ON e.id = p.estacao_id
@@ -143,8 +165,8 @@ def ver(request: Request, sessao=Depends(exige_uma(permissoes.VER_SESSOES, permi
         chaves = con.execute("""SELECT c.id, c.nome, c.inicio, c.usos, c.criada_em, c.expira_em, i.nome AS criada_por FROM chaves_de_instalacao c
                                   JOIN identidades i ON i.id = c.criada_por
                                  WHERE c.revogada_em IS NULL AND c.expira_em > now() ORDER BY c.criada_em DESC""").fetchall()
-    return {"politica": politica, "estacoes": estacoes, "regras": [{**r, "abre_shell": abre_shell(r["comando"])} for r in regras],
-            "pedidos": pedidos, "eventos": eventos, "chaves": chaves, "eu": sessao["identidade_id"]}
+    return {"politica": politica, "estacoes": estacoes, "regras": [{**r, "abre_shell": da_root_na_pratica(r["comando"])} for r in regras],
+            "pedidos": [{**p, "da_root": da_root_na_pratica(p["comando"])} for p in pedidos], "eventos": eventos, "chaves": chaves, "eu": sessao["identidade_id"]}
 
 
 class Politica(BaseModel):
@@ -205,7 +227,8 @@ def criar_regra(dados: NovaRegra, request: Request, sessao=Depends(exige(permiss
             raise HTTPException(status_code=409, detail="Já existe uma regra com este nome.") from None
         auditar(con, request, sessao, "elevacao.regra_criada", "regra_de_elevacao", linha["id"],
                 {"nome": dados.nome, "comando": comando, "usuarios": usuarios, "estacoes": estacoes, "acao": dados.acao, "subprocessos": dados.subprocessos})
-    aviso = ("Este programa consegue abrir um shell: quem a regra vale vira root na prática." if dados.acao == "elevar" and abre_shell(comando) else None)
+    aviso = ("Este programa consegue abrir um shell ou gravar arquivos como root: quem a regra vale vira root na prática."
+             if dados.acao == "elevar" and da_root_na_pratica(comando) else None)
     return {"id": linha["id"], "comando": comando, "aviso": aviso}
 
 
@@ -313,6 +336,8 @@ def decidir(pedido_id: UUID, dados: Decisao, request: Request, sessao=Depends(ex
         pedido = _pedido(con, pedido_id)
         if pedido["estado"] != "pendente":
             raise HTTPException(status_code=409, detail="Este pedido já foi decidido.")
+        if con.execute("SELECT 1 FROM identidades WHERE id = %s AND %s = ANY(contas_linux)", (sessao["identidade_id"], pedido["usuario"])).fetchone():
+            raise HTTPException(status_code=403, detail="Controle duplo: este pedido veio de uma conta Linux sua. Outra pessoa precisa decidir.")
         if not dados.aprovar and len(dados.motivo.strip()) < 3:
             raise HTTPException(status_code=422, detail="Diga por que negou.")
         minutos = dados.minutos or _politica(con, sessao["organizacao_id"])["minutos_padrao"]
@@ -373,6 +398,7 @@ class Registro(BaseModel):
     nome: str = Field(min_length=1, max_length=100)
     sistema: str = Field(default="", max_length=200)
     versao: str = Field(default="", max_length=40)
+    credencial_atual: str | None = Field(default=None, max_length=200)
 
 
 @rotas.post("/api/v1/epm/registrar", status_code=201)
@@ -387,9 +413,14 @@ def registrar(dados: Registro, request: Request):
         raise HTTPException(status_code=401, detail="Chave de instalação inválida, vencida ou revogada.")
     credencial = PREFIXO_DA_ESTACAO + secrets.token_urlsafe(32)
     with _da_estacao(request, chave) as con:
-        # Reinstalar na mesma máquina substitui o registro antigo, que deixa de valer.
+        # Reinstalar na mesma máquina substitui o registro antigo, mas só com a credencial dele: com só a chave de
+        # instalação, alguém tomaria o nome de outra máquina e faria o agente dela se desligar.
+        existente = con.execute("SELECT id, resumo FROM estacoes WHERE nome = %s AND desligada_em IS NULL FOR UPDATE", (dados.nome,)).fetchone()
+        if existente and not (dados.credencial_atual and secrets.compare_digest(_resumo(dados.credencial_atual), existente["resumo"])):
+            raise HTTPException(status_code=409, detail="Já existe uma máquina com este nome no Den. Para reinstalar nela, rode o instalar na própria "
+                                                        "máquina (o agente prova quem é), ou desligue a antiga na console antes.")
         antiga = con.execute("""UPDATE estacoes SET desligada_em = now(), desligada_por = 'Den: reinstalação'
-                                 WHERE nome = %s AND desligada_em IS NULL RETURNING id""", (dados.nome,)).fetchone()
+                                 WHERE id = %s RETURNING id""", (existente["id"],)).fetchone() if existente else None
         linha = con.execute("""INSERT INTO estacoes (organizacao_id, nome, sistema, versao_do_agente, resumo, chave_id, contato_em)
                                VALUES (%s, %s, %s, %s, %s, %s, now()) RETURNING id""",
                             (chave["organizacao_id"], dados.nome, dados.sistema or None, dados.versao or None, _resumo(credencial),
@@ -498,6 +529,9 @@ def pedir(dados: PedidoDaMaquina, request: Request, estacao=Depends(estacao_atua
         raise HTTPException(status_code=422, detail=str(erro)) from None
     if abre_shell(comando):
         raise HTTPException(status_code=422, detail="Este programa abre um shell como root. Para isso, use o bastion do Den, com a sessão gravada.")
+    if not comando.startswith(PASTAS_DO_SISTEMA):
+        raise HTTPException(status_code=422, detail="O programa precisa estar numa pasta do sistema (/usr/bin, /usr/sbin, /usr/local/bin...): "
+                                                    "um programa na sua pasta você poderia trocar depois de aprovado.")
     with _da_estacao(request, estacao) as con:
         negada = _regra_que_vale(con, estacao["estacao"], dados.usuario, dados.grupos, comando, "negar")
         if negada:

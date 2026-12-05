@@ -1,7 +1,7 @@
-import { Alert, Button, Group, Modal, NumberInput, SegmentedControl, Select, Stack, Text, TextInput, Textarea } from "@mantine/core";
+import { Alert, Button, Group, Modal, NumberInput, SegmentedControl, Select, Stack, TagsInput, Text, TextInput, Textarea } from "@mantine/core";
 import { useEffect, useState } from "react";
 
-import { detalhe, enviar, useDados, useEu, usePode } from "../api";
+import { detalhe, enviar, pedir, useDados, useEu, usePode } from "../api";
 import { AcoesDaLinha, Busca, Cabecalho, Carregando, Data, Estado, Painel, SegredoUmaVez, Tabela } from "../componentes";
 import { ESTADOS, PERFIS, TIPOS, falta } from "../formato";
 
@@ -9,6 +9,38 @@ export interface Identidade {
   id: string; tipo: string; nome: string; email: string | null; externo_id: string | null; perfil: string; estado: string;
   expira_em: string | null; finalidade: string | null; criada_em: string; dono_id: string | null; dono: string | null;
   estado_do_dono: string | null; acessos: number; departamento: string | null; cargo: string | null; gestor_id: string | null; gestor: string | null;
+  contas_linux: string[];
+}
+
+/** As contas Linux da pessoa: o EPM não deixa ela aprovar pedido de elevação que veio de uma conta dela. */
+function ContasLinux({ alvo, aoFechar }: { alvo: Identidade | null; aoFechar: (mudou: boolean) => void }) {
+  const [contas, setContas] = useState<string[]>([]);
+  const [erro, setErro] = useState<string | null>(null);
+  const [de, setDe] = useState<string | null>(null);
+  if (alvo && de !== alvo.id) {
+    setDe(alvo.id);
+    setContas(alvo.contas_linux ?? []);
+    setErro(null);
+  }
+  const gravar = async () => {
+    const r = await pedir(`/api/identidades/${alvo!.id}/contas-linux`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ contas }) });
+    if (!r.ok) return setErro(await detalhe(r));
+    setDe(null);
+    aoFechar(true);
+  };
+  return (
+    <Modal opened={!!alvo} onClose={() => { setDe(null); aoFechar(false); }} title={`Contas Linux de ${alvo?.nome ?? ""}`}>
+      <Stack>
+        <Text size="sm">As contas desta pessoa nas máquinas com o agente do Den. Pedido de elevação que vier de uma delas, ela não aprova: outra pessoa decide.</Text>
+        <TagsInput label="Contas" placeholder="ana, ana.souza" className="mono" value={contas} onChange={setContas} />
+        {erro && <Alert color="red" variant="light" p="xs"><Text size="sm">{erro}</Text></Alert>}
+        <Group justify="flex-end">
+          <Button variant="subtle" color="gray" onClick={() => { setDe(null); aoFechar(false); }}>Cancelar</Button>
+          <Button variant="filled" onClick={gravar}>Gravar</Button>
+        </Group>
+      </Stack>
+    </Modal>
+  );
 }
 
 function NovaIdentidade({ aberta, aoFechar, aoCriar }: { aberta: boolean; aoFechar: () => void; aoCriar: (senha: string | null, vinculo: string | null) => void }) {
@@ -158,6 +190,7 @@ export function Identidades() {
   const [criando, setCriando] = useState(false);
   const [mudanca, setMudanca] = useState<{ alvo: Identidade; estado: string } | null>(null);
   const [movendo, setMovendo] = useState<Identidade | null>(null);
+  const [contas, setContas] = useState<Identidade | null>(null);
   const [senha, setSenha] = useState<string | null>(null);
   const [vinculo, setVinculo] = useState<string | null>(null);
   const rota = `/api/identidades?tipo=${tipo}&busca=${encodeURIComponent(busca)}`;
@@ -185,7 +218,8 @@ export function Identidades() {
             { titulo: "Criada", celula: (i) => <Data valor={i.criada_em} /> },
             { titulo: "", celula: (i) => gerir && i.id !== eu.identidade_id && i.estado !== "desligada" ? (
               <AcoesDaLinha rotulo={`Ações de ${i.nome}`} itens={[
-                ...(i.tipo === "pessoa" && i.estado === "ativa" ? [{ texto: "Mudar de área", aoClicar: () => setMovendo(i) }] : []),
+                ...(i.tipo === "pessoa" && i.estado === "ativa" ? [{ texto: "Mudar de área", aoClicar: () => setMovendo(i) },
+                  { texto: "Contas Linux", aoClicar: () => setContas(i) }] : []),
                 ...(i.estado === "ativa" ? [{ texto: "Suspender", aoClicar: () => setMudanca({ alvo: i, estado: "suspensa" }) }]
                   : [{ texto: "Reativar", aoClicar: () => setMudanca({ alvo: i, estado: "ativa" }) }]),
                 { texto: "Desligar", perigo: true, aoClicar: () => setMudanca({ alvo: i, estado: "desligada" }) },
@@ -200,6 +234,7 @@ export function Identidades() {
         explicacao="Esta pessoa já tinha conta no provedor, de antes deste cadastro. Entregue o código a ela por um canal seguro: ela entra com a conta dela e digita o código para ligar a conta a esta organização. Vale por 7 dias e cinco tentativas, e não aparece de novo." />
       <SegredoUmaVez titulo="Conta criada" segredo={senha} aoFechar={() => setSenha(null)}
         explicacao="Entregue esta senha temporária à pessoa por um canal seguro. Na primeira entrada ela cria uma senha nova e cadastra o autenticador. A senha não aparece de novo." />
+      <ContasLinux alvo={contas} aoFechar={(mudou) => { setContas(null); if (mudou) recarregar(); }} />
       <MudarDeArea alvo={movendo} aoFechar={() => setMovendo(null)} aoMudar={() => { setMovendo(null); recarregar(); }} />
       <MudarEstado alvo={mudanca?.alvo ?? null} estado={mudanca?.estado ?? "suspensa"} aoFechar={() => setMudanca(null)} aoMudar={() => { setMudanca(null); recarregar(); }} />
     </>

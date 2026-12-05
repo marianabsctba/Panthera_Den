@@ -28,7 +28,7 @@ senhas = {
 }
 destinos = {
     "ssh": {"tipo": "servidor", "alvo_porta": 2242, "alvo_usuario": "den"},
-    "postgres": {"tipo": "banco", "alvo_porta": 5462, "alvo_usuario": "den_dba", "alvo_banco": "loja"},
+    "postgres": {"tipo": "banco", "alvo_porta": 5462, "alvo_usuario": "den_dba", "alvo_banco": "loja", "alvo_conferir_certificado": False},
     "mysql": {"tipo": "banco", "alvo_porta": 3316, "alvo_usuario": "den_dba", "alvo_banco": "loja", "alvo_conferir_certificado": False},
     "kubernetes": {"tipo": "cluster", "alvo_porta": 16443, "alvo_usuario": "den-admin", "alvo_conferir_certificado": False},
 }
@@ -119,7 +119,7 @@ try:
 
     print("== falha")
     errado = api(admin, "POST", "/api/recursos", json={"tipo": "banco", "nome": f"pg-errado-{RODADA}", "alvo_host": "127.0.0.1", "alvo_porta": 5462,
-                                                        "alvo_usuario": "den_dba", "alvo_protocolo": "postgres", "alvo_autenticacao": "senha"}).json()["id"]
+                                                        "alvo_usuario": "den_dba", "alvo_protocolo": "postgres", "alvo_autenticacao": "senha", "alvo_conferir_certificado": False}).json()["id"]
     api(admin, "PUT", f"/api/recursos/{errado}/credencial", json={"senha": "nao-e-esta-1A"})
     registrar("credencial errada: a varredura falha com o motivo claro",
               esperar(lambda: (u := ultima(errado)) is not None and u["estado"] == "falhou", 60) and "não abre" in (ultima(errado)["erro"] or ""), ultima(errado))

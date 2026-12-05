@@ -12,7 +12,7 @@ interface Estacao {
 }
 interface Regra { id: string; nome: string; comando: string; usuarios: string[]; estacoes: string; acao: string; subprocessos: boolean; ativa: boolean; abre_shell: boolean }
 interface Pedido {
-  id: string; estacao: string; usuario: string; comando: string; motivo: string; estado: string; pedido_em: string; decidido_por: string | null;
+  id: string; estacao: string; usuario: string; pessoa: string | null; da_root: boolean; comando: string; motivo: string; estado: string; pedido_em: string; decidido_por: string | null;
   motivo_da_decisao: string | null; minutos: number | null; valido_ate: string | null; encerrado_por: string | null; usos: number;
 }
 interface Evento { id: number; ocorrido_em: string; estacao: string; usuario: string; comando: string; resultado: string; origem: string | null; motivo: string | null; por: string | null }
@@ -184,8 +184,10 @@ export function Elevacao() {
         {pode("decidir_pedidos") && pendentes.length > 0 && (
           <Painel titulo="Esperando a sua decisão">
             <Tabela linhas={pendentes} chave={(p) => p.id} vazio="" colunas={[
-              { titulo: "Quem", celula: (p) => <Stack gap={2}><Text size="sm" className="mono">{p.usuario}</Text><Text size="xs" c="dimmed">em {p.estacao}</Text></Stack> },
-              { titulo: "Comando", celula: (p) => <Text size="sm" className="mono" style={{ wordBreak: "break-all" }}>{p.comando}</Text> },
+              { titulo: "Quem", celula: (p) => <Stack gap={2}><Text size="sm" className="mono">{p.usuario}</Text>
+                <Text size="xs" c="dimmed">{p.pessoa ? `${p.pessoa}, ` : ""}em {p.estacao}</Text></Stack> },
+              { titulo: "Comando", celula: (p) => <Stack gap={2}><Text size="sm" className="mono" style={{ wordBreak: "break-all" }}>{p.comando}</Text>
+                {p.da_root && <Badge size="sm" variant="outline" color="orange" tt="none">◆ dá root na prática</Badge>}</Stack> },
               { titulo: "Motivo", celula: (p) => <Text size="sm">{p.motivo}</Text> },
               { titulo: "Pedido", celula: (p) => <Data valor={p.pedido_em} /> },
               { titulo: "", celula: (p) => (

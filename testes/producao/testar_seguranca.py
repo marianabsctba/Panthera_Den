@@ -298,6 +298,37 @@ registrar("a organização não libera rede para si mesma", r.status_code == 403
 r = api(atacante, "POST", "/api/recursos", json={**servidor, "alvo_autenticacao": "senha"})
 registrar("pela senha do cofre (que é dela), a organização cadastra", r.status_code == 201, r.text[:200])
 
+print("== EPM")
+chave_epm = api(admin_v, "POST", "/api/epm/chaves", json={"nome": "pentest"}).json()["chave"]
+nome_da_maquina = f"web-{RODADA}"
+r = fora.post("/api/v1/epm/registrar", json={"chave": chave_epm, "nome": nome_da_maquina})
+credencial_da_maquina = r.json().get("credencial")
+r = fora.post("/api/v1/epm/registrar", json={"chave": chave_epm, "nome": nome_da_maquina})
+registrar("com só a chave de instalação, ninguém toma o nome de uma máquina já registrada", r.status_code == 409, r.status_code)
+r = fora.post("/api/v1/epm/registrar", json={"chave": chave_epm, "nome": nome_da_maquina, "credencial_atual": credencial_da_maquina})
+registrar("a própria máquina reinstala, com a credencial dela", r.status_code == 201, r.status_code)
+estacao = {"Authorization": f"Bearer {r.json().get('credencial')}"}
+recusados = [c for c in ("/home/ana/bin/limpar", "/tmp/x", "/usr/bin/python3.12 -c x", "/usr/bin/vim.basic", "/usr/bin/perl5.36")
+             if fora.post("/api/v1/epm/pedidos", headers=estacao, json={"usuario": "ana", "comando": c, "motivo": "teste"}).status_code < 300]
+registrar("pedido de programa fora das pastas do sistema, ou de shell com outro nome, é recusado", not recusados, recusados)
+r = api(admin_v, "POST", "/api/epm/regras", json={"nome": f"curinga-{RODADA}", "comando": "/usr/bin/cat /var/log/*", "usuarios": ["ana"], "acao": "elevar"})
+registrar("regra com curinga no meio de um argumento é recusada", r.status_code == 422, r.status_code)
+pedido_da_vera = fora.post("/api/v1/epm/pedidos", headers=estacao, json={"usuario": "vera", "comando": "/usr/bin/id", "motivo": "teste"}).json()["id"]
+segundo_admin = pessoa(vitima, "Rui", "administrador")
+registrar("ninguém muda as próprias contas Linux", api(admin_v, "PUT", f"/api/identidades/{eu_v}/contas-linux", json={"contas": []}).status_code == 422)
+api(segundo_admin, "PUT", f"/api/identidades/{eu_v}/contas-linux", json={"contas": ["vera"]})
+r = api(admin_v, "POST", f"/api/epm/pedidos/{pedido_da_vera}/decidir", json={"aprovar": True})
+registrar("no EPM, ninguém aprova o pedido que veio de uma conta Linux sua", r.status_code == 403, r.status_code)
+registrar("outra pessoa aprova", api(segundo_admin, "POST", f"/api/epm/pedidos/{pedido_da_vera}/decidir", json={"aprovar": True}).status_code == 200)
+
+print("== quem administra não se dá acesso sozinho")
+srv = api(admin_v, "POST", "/api/recursos", json={**servidor, "nome": f"srv-dir-{RODADA}"}).json()["id"]
+r = api(admin_v, "POST", f"/api/recursos/{srv}/direitos", json={"nome": "root", "exige_aprovacao": False, "horas_maximas": 8})
+registrar("direito pelo bastion sem aprovação é recusado", r.status_code == 422, r.status_code)
+r = api(admin_v, "POST", f"/api/maquinas/{ids['identidade_id']}/federacoes",
+        json={"nome": "larga", "emissor": "https://token.actions.githubusercontent.com", "publico": "x", "regras": {"repository": "minha-org*"}})
+registrar("federação só com regra de curinga é recusada (aceitaria repositório de outra pessoa)", r.status_code == 422, r.status_code)
+
 print("== conta criada por outra organização")
 # O administrador da organização atacante cria a conta de um e-mail que ainda não existe: recebe a senha temporária.
 alvo_email = f"diretoria-{RODADA}@den.test"
