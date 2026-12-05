@@ -118,3 +118,21 @@ def criar_organizacao(dados: NovaOrganizacao, request: Request, sessao=Depends(e
             (nova["id"], f"plataforma: {sessao['nome']}", str(admin["id"]), Jsonb({"administrador": str(admin["id"])})))
         con.execute("SELECT set_config('den.organizacao', %s, true)", (str(sessao["organizacao_id"]),))
     return {"id": nova["id"], "celula": nova["celula"], "administrador_id": admin["id"], "senha_temporaria": senha}
+
+
+# ------------------------------------------------------------------ instalação
+
+@rotas.get("/api/instalacao/copias")
+def ver_copias(request: Request, sessao=Depends(exige_plataforma)):
+    """As cópias de segurança e os ensaios de restauração da célula (infra/copia.py), para quem administra a instalação."""
+    with da_organizacao(request, sessao) as con:
+        linhas = con.execute("""SELECT id, tipo, comecou_em, terminou_em, ok, arquivo, tamanho, resumo, detalhes, erro FROM copias
+                                 ORDER BY terminou_em DESC LIMIT 60""").fetchall()
+        situacao = con.execute(
+            """SELECT (SELECT max(terminou_em) FROM copias WHERE tipo = 'copia' AND ok) AS ultima_copia,
+                      (SELECT max(terminou_em) FROM copias WHERE tipo = 'ensaio' AND ok) AS ultimo_ensaio,
+                      (SELECT ok FROM copias WHERE tipo = 'copia' ORDER BY terminou_em DESC LIMIT 1) AS ultima_deu_certo,
+                      coalesce((SELECT max(terminou_em) FROM copias WHERE tipo = 'copia' AND ok) < now() - interval '26 hours', true) AS copia_atrasada,
+                      coalesce((SELECT max(terminou_em) FROM copias WHERE tipo = 'ensaio' AND ok) < now() - interval '31 days', true) AS ensaio_atrasado"""
+        ).fetchone()
+    return {**situacao, "registros": linhas}

@@ -39,7 +39,7 @@ export function Numero({ rotulo, valor, detalhe, destaque, aoClicar }: { rotulo:
   return (
     <Card p="sm" className={aoClicar ? "clicavel" : undefined} {...(aoClicar ? { component: "button" as const, type: "button" as const, onClick: aoClicar } : {})}>
       <Text size="xs" c="dimmed">{rotulo}</Text>
-      <Text fz={24} fw={600} lh="32px" className="numero" style={destaque ? { color: destaque } : undefined}>{numero(valor)}</Text>
+      <Text fz={24} fw={600} lh="32px" className="numero" style={destaque ? { color: destaque } : undefined}>{typeof valor === "string" && Number.isNaN(Number(valor)) ? valor : numero(valor)}</Text>
       {detalhe && <Text size="xs" c="dimmed">{detalhe}</Text>}
     </Card>
   );

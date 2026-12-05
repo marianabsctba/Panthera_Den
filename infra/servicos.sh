@@ -93,3 +93,38 @@ for servico in api propagador expirador arquivador rotacionador descobridor anal
   systemctl enable --now "den-$servico" >/dev/null
   systemctl restart "den-$servico"
 done
+
+# Cópia de segurança: todo dia, como root (ela lê o banco, o cofre e o bastion pelo Docker). Só liga depois de a
+# chave existir (infra/copia.py chave); a hora vem de DEN_COPIA_HORARIO, no formato do systemd.
+mkdir -p "$APP/infra"
+cp "$RAIZ/infra/copia.py" "$APP/infra/copia.py"
+chmod 700 "$APP/infra/copia.py"
+HORARIO="$(grep -m1 '^DEN_COPIA_HORARIO=' "$DESTINO/.env" | cut -d= -f2- || true)"
+cat >/etc/systemd/system/den-copia.service <<UNIDADE
+[Unit]
+Description=Panthera Den: cópia de segurança
+After=docker.service
+
+[Service]
+Type=oneshot
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=$PY $APP/infra/copia.py fazer
+UNIDADE
+cat >/etc/systemd/system/den-copia.timer <<UNIDADE
+[Unit]
+Description=Panthera Den: cópia de segurança diária
+
+[Timer]
+OnCalendar=${HORARIO:-*-*-* 03:30:00}
+RandomizedDelaySec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+UNIDADE
+systemctl daemon-reload
+if grep -q '^DEN_COPIA_CHAVE_PUBLICA=' "$DESTINO/.env"; then
+  systemctl enable --now den-copia.timer >/dev/null
+else
+  echo "Cópia de segurança desligada: gere a chave com $PY $RAIZ/infra/copia.py chave e rode este script de novo." >&2
+fi

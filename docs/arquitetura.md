@@ -200,6 +200,19 @@ Ainda falta:
 
 - Papéis sugeridos a partir dos acessos reais, prioridade na revisão e explicação de cada acesso.
 
+### Produção
+
+Em andamento, item a item:
+
+- [x] Cópia de segurança e ensaio de restauração (`infra/copia.py`, `testes/producao/testar_copia.py`). A cópia leva os três bancos (`pg_dump` de cada um e os papéis), o retrato do Raft do cofre com a chave de abertura, o bastion (com o banco dele copiado pela própria SQLite, consistente mesmo rodando), a autoridade da borda e a configuração da instalação, com um manifesto: o SHA-256 de cada parte, as contagens e a cabeça da trilha de cada organização, com o estado dela (inteira, ou onde quebra). Sai em tar.gz cifrado para uma chave pública X25519 (HKDF e AES-256-GCM em pedaços de 1 MiB, com o número do pedaço no nonce e a marca do último autenticada): a máquina faz a cópia mas não a abre. O ensaio restaura em contêineres sem rede, ao lado da instalação, e confere que cada trilha voltou com a mesma cabeça e no mesmo estado, que o cofre abre com a chave da cópia e lê uma senha que o banco diz estar gravada, e que o banco do bastion está íntegro. A restauração faz o mesmo no lugar da instalação e sobe o resto pelo instalador. Cada cópia e cada ensaio ficam na tabela `copias`, que só quem administra a plataforma vê.
+- [ ] Alta disponibilidade: mais de uma cópia da API e dos trabalhadores, réplica do banco com troca, cofre em mais nós.
+- [ ] HSM: a chave de abertura do cofre por PKCS#11.
+- [ ] Pentest e as correções.
+- [ ] Controles para certificação (ISO 27001, SOC 2, LGPD).
+- [ ] Teste de carga, por último.
+
+Limites da cópia: ela é diária (ou no horário escolhido), então o que aconteceu depois da última se perde num desastre; diminuir isso pede o arquivamento contínuo do banco (WAL), que vem com a alta disponibilidade. Os três bancos são copiados um depois do outro, cada um consistente em si, mas não no mesmo instante entre eles. A cópia não sai da máquina sozinha: levar para outro lugar (outro disco, outra região) é configuração de quem instala. A restauração no lugar da instalação (`restaurar`) usa os mesmos passos de banco e cofre que o ensaio confere, mas ainda não foi rodada de ponta a ponta: ela apaga a instalação viva, e o ensaio completo pede uma máquina de lado.
+
 ### Fase 5: escala
 
 - Kubernetes com CloudNativePG, PgBouncer e réplicas.
