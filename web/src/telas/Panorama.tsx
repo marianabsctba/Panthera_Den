@@ -19,6 +19,17 @@ interface Dados {
   senhas_retiradas: number;
   retiradas_pendentes: number;
   alertas_de_sessao: number;
+  elevacoes_pendentes: number;
+  estacoes_sem_contato: number;
+  sudo_recusado: number;
+}
+
+function detalheDoSudo(d: Dados) {
+  const partes = [
+    d.elevacoes_pendentes ? `${d.elevacoes_pendentes} ${d.elevacoes_pendentes === 1 ? "elevação esperando" : "elevações esperando"}` : "",
+    d.estacoes_sem_contato ? `${d.estacoes_sem_contato} ${d.estacoes_sem_contato === 1 ? "máquina sem contato" : "máquinas sem contato"}` : "",
+  ].filter(Boolean);
+  return partes.length ? partes.join(", ") : "nas máquinas com agente, 24 h";
 }
 
 const abrir = (tela: string) => {
@@ -46,6 +57,8 @@ export function Panorama() {
         <Numero rotulo="Privilegiadas fora do cofre" valor={dados.privilegiadas_fora_do_cofre} detalhe="achadas nos servidores, bancos e clusters" destaque={dados.privilegiadas_fora_do_cofre ? "#ff5a52" : undefined} aoClicar={() => abrir("descobertas")} />
         <Numero rotulo="Senhas retiradas agora" valor={dados.senhas_retiradas} detalhe={dados.retiradas_pendentes ? `${dados.retiradas_pendentes} esperando decisão` : "com controle duplo"} destaque={dados.senhas_retiradas ? "#ff9f43" : undefined} aoClicar={() => abrir("retiradas")} />
         <Numero rotulo="Alertas de sessão" valor={dados.alertas_de_sessao} detalhe="altos e críticos, últimas 24 h" destaque={dados.alertas_de_sessao ? "#ff5a52" : undefined} aoClicar={() => abrir("analise")} />
+        <Numero rotulo="Sudo recusado" valor={dados.sudo_recusado} detalhe={detalheDoSudo(dados)}
+          destaque={dados.estacoes_sem_contato ? "#ff5a52" : dados.elevacoes_pendentes ? "#ff9f43" : undefined} aoClicar={() => abrir("elevacao")} />
         <Numero rotulo="Entregas atrasadas" valor={dados.entregas_atrasadas} detalhe="ao motor de autorização" destaque={dados.entregas_atrasadas ? "#ff5a52" : undefined} />
       </SimpleGrid>
       <Painel titulo="Identidades">

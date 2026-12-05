@@ -10,6 +10,9 @@
 #   RDP         127.0.0.1:23389  usuário ubuntu    área de trabalho Linux (xrdp)
 #   Kubernetes  127.0.0.1:16443  conta de serviço kube-system/den-admin (k3s)
 #   De fora     127.0.0.1:18080  Jira, ServiceNow, Splunk HEC, coletor JSON e webhook; syslog TCP na 11514
+#   EPM         contêiner den-lab-estacao, Debian com sudo e o agente do Den (ainda sem registro):
+#               ana e carla no grupo sudo, beto sem sudo. Registre com:
+#               docker exec den-lab-estacao den-agente instalar --den https://localhost:8443 --ca /etc/den-agente/den-ca.crt --chave ...
 #
 # As senhas e o token ficam em /opt/panthera-den/laboratorio.txt, só para o root. Não use em produção.
 set -euo pipefail
@@ -20,7 +23,7 @@ API="https://127.0.0.1:8889/@warpgate/admin/api"
 bastion() { curl -fsSk -H "X-Warpgate-Token: $(valor DEN_BASTION_CHAVE)" -H "Content-Type: application/json" "$@"; }
 
 if [ "${1:-}" = "--parar" ]; then
-  docker rm -f den-laboratorio den-lab-postgres den-lab-mysql den-lab-rdp den-lab-k3s den-lab-externos >/dev/null 2>&1 || true
+  docker rm -f den-laboratorio den-lab-postgres den-lab-mysql den-lab-rdp den-lab-k3s den-lab-externos den-lab-estacao >/dev/null 2>&1 || true
   exit 0
 fi
 
@@ -109,6 +112,23 @@ e syslog TCP em 127.0.0.1:11514. Usuário: den
 Token dos sistemas de fora: $TOKEN_EXT
 TXT
 
+# Uma máquina para o EPM: Debian com sudo (o grupo sudo sem senha, como nas imagens de nuvem), contas com e sem sudo, e o
+# agente do Den esperando o registro. Fica na rede da máquina para falar com o Den em https://localhost, e confia na
+# autoridade própria da borda.
+docker build -q -t den-lab-estacao - >/dev/null <<'IMAGEM'
+FROM python:3.12-slim
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends sudo passwd >/dev/null && rm -rf /var/lib/apt/lists/* \
+ && useradd -m -s /bin/bash ana && useradd -m -s /bin/bash beto && useradd -m -s /bin/bash carla \
+ && usermod -aG sudo ana && usermod -aG sudo carla && mkdir -p /etc/den-agente \
+ && echo '%sudo ALL=(ALL:ALL) NOPASSWD: ALL' >/etc/sudoers.d/10-laboratorio && chmod 440 /etc/sudoers.d/10-laboratorio
+CMD ["sh", "-c", "while [ ! -f /usr/local/sbin/den-agente ]; do sleep 1; done; exec python3 /usr/local/sbin/den-agente rodar"]
+IMAGEM
+docker rm -f den-lab-estacao >/dev/null 2>&1 || true
+docker run -d --name den-lab-estacao --restart unless-stopped --network host den-lab-estacao >/dev/null
+docker cp "$(cd "$(dirname "$0")/.." && pwd)/api/den_api/agente/den_agente.py" den-lab-estacao:/usr/local/sbin/den-agente
+docker exec den-lab-estacao sh -c 'chmod 755 /usr/local/sbin/den-agente && ln -sf /usr/local/sbin/den-agente /usr/local/bin/den-elevar'
+docker cp den-borda:/data/caddy/pki/authorities/local/root.crt /tmp/den-ca.crt && docker cp /tmp/den-ca.crt den-lab-estacao:/etc/den-agente/den-ca.crt && rm -f /tmp/den-ca.crt
+
 # A descoberta de contas no MySQL precisa ler mysql.user, e é a conta do Den que entra.
 docker exec den-lab-mysql mysql -uroot -p"$RAIZ_MY" -e "GRANT SELECT ON mysql.user TO 'den_dba'@'%'" >/dev/null 2>&1
-echo "Laboratório: SSH em 2242, PostgreSQL em 5462, MySQL em 3316, RDP em 23389 e Kubernetes em 16443, todos em 127.0.0.1. Senhas em $DESTINO/laboratorio.txt"
+echo "Laboratório: SSH em 2242, PostgreSQL em 5462, MySQL em 3316, RDP em 23389 e Kubernetes em 16443, todos em 127.0.0.1, e a máquina do EPM (den-lab-estacao). Senhas em $DESTINO/laboratorio.txt"

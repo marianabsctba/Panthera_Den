@@ -44,7 +44,12 @@ def panorama(request: Request, sessao=Depends(exige(permissoes.VER_CATALOGO))):
               (SELECT count(*) FROM retiradas WHERE estado = 'em_uso') AS senhas_retiradas,
               (SELECT count(*) FROM retiradas WHERE estado = 'pendente') AS retiradas_pendentes,
               (SELECT count(*) FROM eventos_de_sessao WHERE gravidade IN ('alta', 'critica') AND criado_em > now() - interval '24 hours')
-                AS alertas_de_sessao
+                AS alertas_de_sessao,
+              (SELECT count(*) FROM pedidos_de_elevacao WHERE estado = 'pendente') AS elevacoes_pendentes,
+              (SELECT count(*) FROM estacoes WHERE desligada_em IS NULL AND (contato_em IS NULL OR contato_em < now() - interval '90 seconds'))
+                AS estacoes_sem_contato,
+              (SELECT count(*) FROM eventos_de_elevacao WHERE resultado = 'negado' AND ocorrido_em > now() - interval '24 hours')
+                AS sudo_recusado
         """).fetchone()
     return {"identidades": identidades, **numeros}
 

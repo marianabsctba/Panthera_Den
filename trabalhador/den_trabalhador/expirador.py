@@ -17,6 +17,7 @@ from den_trabalhador import comum
 
 LOTE = 500
 INTERVALO = 5
+MINUTOS_DO_PEDIDO_DE_ELEVACAO = 60
 log = logging.getLogger("den_expirador")
 parar = False
 
@@ -95,9 +96,30 @@ def vencer_retiradas(con):
     return len(vencidas)
 
 
+def vencer_elevacoes(con):
+    """EPM: pedido sem resposta em uma hora vence; elevação aprovada fecha no fim do prazo. O sudo já recusa sozinho
+    depois do prazo (a data vai escrita na regra); isto deixa o Den contando a mesma história."""
+    fechados = con.execute(f"""
+        WITH alvo AS (
+          SELECT id FROM pedidos_de_elevacao
+           WHERE (estado = 'pendente' AND pedido_em <= now() - interval '{MINUTOS_DO_PEDIDO_DE_ELEVACAO} minutes')
+              OR (estado = 'aprovado' AND valido_ate <= now())
+           LIMIT {LOTE} FOR UPDATE SKIP LOCKED)
+        UPDATE pedidos_de_elevacao p SET estado = CASE WHEN p.estado = 'pendente' THEN 'vencido' ELSE 'encerrado' END,
+               encerrado_em = now(), encerrado_por = 'Den: prazo'
+          FROM alvo WHERE p.id = alvo.id
+        RETURNING p.id, p.organizacao_id, p.estado, p.usuario, p.comando""").fetchall()
+    for p in fechados:
+        con.execute("""INSERT INTO auditoria (organizacao_id, ator, acao, alvo_tipo, alvo_id, dados)
+                       VALUES (%s, 'Den: prazo', %s, 'pedido_de_elevacao', %s, %s)""",
+                    (p["organizacao_id"], "elevacao.vencida" if p["estado"] == "vencido" else "elevacao.fim_do_prazo", str(p["id"]),
+                     Jsonb({"usuario": p["usuario"], "comando": p["comando"]})))
+    return len(fechados)
+
+
 def uma_volta(banco):
     with banco.connection() as con, con.transaction():
-        return vencer_concessoes(con) + vencer_retiradas(con) + encerrar_campanhas(con)
+        return vencer_concessoes(con) + vencer_retiradas(con) + encerrar_campanhas(con) + vencer_elevacoes(con)
 
 
 def main():

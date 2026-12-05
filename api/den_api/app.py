@@ -23,7 +23,7 @@ from psycopg_pool import ConnectionPool
 
 # Os clientes do motor, do bastion e do provedor são os mesmos que os trabalhadores usam.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "trabalhador"))
-from den_api import (acessos, administracao, analise, catalogo, descoberta, entrada, governanca, integracao, integracoes,  # noqa: E402
+from den_api import (acessos, administracao, analise, catalogo, descoberta, entrada, epm, governanca, integracao, integracoes,  # noqa: E402
                      maquinas, retirada)
 from den_api.nucleo import COOKIE, HORAS_DE_SESSAO, ler_env, origem, resumo_do_token  # noqa: E402
 from den_trabalhador import autorizacao, bastion, cofre, provedor  # noqa: E402
@@ -65,7 +65,7 @@ async def ciclo_de_vida(app):
 
 app = FastAPI(title="Panthera Den", description="Identidade, governança e acesso privilegiado. Powered by Mariana BS.",
               lifespan=ciclo_de_vida, docs_url=None, redoc_url=None, openapi_url=None)
-for modulo in (catalogo, acessos, administracao, integracao, governanca, descoberta, retirada, maquinas, analise, integracoes):
+for modulo in (catalogo, acessos, administracao, integracao, governanca, descoberta, retirada, maquinas, analise, integracoes, epm):
     app.include_router(modulo.rotas)
 
 

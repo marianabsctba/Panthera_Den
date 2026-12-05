@@ -1,7 +1,7 @@
 import { Alert, AppShell, Avatar, Box, Burger, Center, Group, Loader, Menu, ScrollArea, Text, UnstyledButton } from "@mantine/core";
 import { useDisclosure } from "@mantine/hooks";
 import {
-  IconApi, IconAppWindow, IconBuildingSkyscraper, IconChartHistogram, IconChecklist, IconChevronDown, IconDatabase, IconHierarchy2, IconKey, IconLockOpen, IconLogout, IconRadar2, IconAlertTriangle, IconPlugConnected, IconScale, IconServer2,
+  IconApi, IconAppWindow, IconBuildingSkyscraper, IconDeviceDesktopCog, IconChartHistogram, IconChecklist, IconChevronDown, IconDatabase, IconHierarchy2, IconKey, IconLockOpen, IconLogout, IconRadar2, IconAlertTriangle, IconPlugConnected, IconScale, IconServer2,
   IconShieldLock, IconTerminal2, IconUsers,
 } from "@tabler/icons-react";
 import { Component, useEffect, useState, type ComponentType, type ReactNode } from "react";
@@ -17,6 +17,7 @@ import { Auditoria } from "./telas/Auditoria";
 import { Catalogo } from "./telas/Catalogo";
 import { Chaves } from "./telas/Chaves";
 import { Descobertas } from "./telas/Descobertas";
+import { Elevacao } from "./telas/Elevacao";
 import { Identidades } from "./telas/Identidades";
 import { Integracoes } from "./telas/Integracoes";
 import { Organizacoes } from "./telas/Organizacoes";
@@ -28,7 +29,7 @@ import { Segregacao } from "./telas/Segregacao";
 import { Servidores } from "./telas/Servidores";
 import { Sessoes } from "./telas/Sessoes";
 
-interface Item { id: string; rotulo: string; icone: ComponentType<{ size?: number; stroke?: number }>; permissao?: string; soPlataforma?: boolean; tela: ComponentType }
+interface Item { id: string; rotulo: string; icone: ComponentType<{ size?: number; stroke?: number }>; permissao?: string | string[]; soPlataforma?: boolean; tela: ComponentType }
 
 const GRUPOS: { titulo: string; itens: Item[] }[] = [
   { titulo: "Visão", itens: [
@@ -45,6 +46,7 @@ const GRUPOS: { titulo: string; itens: Item[] }[] = [
     { id: "sessoes", rotulo: "Sessões nos servidores", icone: IconTerminal2, permissao: "ver_sessoes", tela: Sessoes },
     { id: "analise", rotulo: "Análise de sessão", icone: IconAlertTriangle, permissao: "ver_sessoes", tela: Analise },
     { id: "descobertas", rotulo: "Contas descobertas", icone: IconRadar2, permissao: "ver_auditoria", tela: Descobertas },
+    { id: "elevacao", rotulo: "Privilégio nas máquinas", icone: IconDeviceDesktopCog, permissao: ["ver_sessoes", "decidir_pedidos"], tela: Elevacao },
   ] },
   { titulo: "Governança", itens: [
     { id: "revisoes", rotulo: "Revisões de acesso", icone: IconChecklist, permissao: "ver_catalogo", tela: Revisoes },
@@ -103,7 +105,7 @@ export function Aplicacao() {
   if (fase === "entrada") return <Entrada />;
   if (!eu) return <Center h="100%"><Loader color="gray" size="sm" /></Center>;
 
-  const visivel = (i: Item) => (!i.permissao || eu.permissoes.includes(i.permissao)) && (!i.soPlataforma || eu.plataforma);
+  const visivel = (i: Item) => (!i.permissao || [i.permissao].flat().some((p) => eu.permissoes.includes(p))) && (!i.soPlataforma || eu.plataforma);
   const atual = TELAS.find((i) => i.id === vista && visivel(i)) ?? TELAS.find(visivel);
   const Tela = atual?.tela;
 
