@@ -12,6 +12,7 @@ O reino é importado uma vez só; tudo aqui se reaplica, para instalações anti
 
 import json
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -28,8 +29,17 @@ def ler_env(caminho):
 class Admin:
     def __init__(self, senha):
         corpo = urllib.parse.urlencode({"grant_type": "password", "client_id": "admin-cli", "username": "den-instalacao", "password": senha}).encode()
-        with urllib.request.urlopen(f"{INTERNO}/realms/master/protocol/openid-connect/token", corpo) as r:
-            self.token = json.load(r)["access_token"]
+        # Logo depois de subir (numa restauração, com o banco recém-voltado), o provedor diz que está de pé e ainda
+        # responde 503 por alguns segundos.
+        for tentativa in range(30):
+            try:
+                with urllib.request.urlopen(f"{INTERNO}/realms/master/protocol/openid-connect/token", corpo) as r:
+                    self.token = json.load(r)["access_token"]
+                return
+            except urllib.error.HTTPError as erro:
+                if erro.code != 503 or tentativa == 29:
+                    raise SystemExit(f"o provedor recusou a entrada da instalação: {erro.code}") from None
+                time.sleep(2)
 
     def pedir(self, metodo, rota, dados=None, reino="den"):
         r = urllib.request.Request(f"{INTERNO}/admin/realms/{reino}{rota}", method=metodo,

@@ -182,6 +182,10 @@ def retrato_do_banco(con):
                   (SELECT c.posicao || ' ' || c.motivo FROM den_conferir_auditoria(organizacao_id) c)
              FROM auditoria ORDER BY organizacao_id, posicao DESC""")}
     contagens = {t: con.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in TABELAS_CONTADAS}
+    # Quem pode conectar em cada banco: a permissão é do banco, não das tabelas, e é a primeira que se perde numa restauração.
+    for base, acl in con.execute("""SELECT datname, coalesce(datacl::text, '') FROM pg_database
+                                     WHERE datname IN ('den', 'keycloak', 'openfga') ORDER BY datname"""):
+        contagens[f"acesso ao banco {base}"] = ",".join(sorted(acl.strip("{}").split(",")))
     migracoes = [m for (m,) in con.execute("SELECT nome FROM migracoes ORDER BY nome")]
     return trilhas, contagens, migracoes
 
@@ -197,7 +201,7 @@ def juntar(pasta, valores):
     (pasta / "banco").mkdir()
     rodar("docker", "exec", "den-banco", "pg_dumpall", "-U", "den_admin", "--globals-only", saida=open(pasta / "banco/globais.sql", "wb"))
     for base in ("den", "keycloak", "openfga"):
-        rodar("docker", "exec", "den-banco", "pg_dump", "-U", "den_admin", "-Fc", "-d", base, saida=open(pasta / f"banco/{base}.dump", "wb"))
+        rodar("docker", "exec", "den-banco", "pg_dump", "-U", "den_admin", "-Fc", "--create", "-d", base, saida=open(pasta / f"banco/{base}.dump", "wb"))
     (pasta / "cofre").mkdir()
     (pasta / "cofre/retrato.snap").write_bytes(_vault(valores["DEN_COFRE_ENDERECO"], "GET", "sys/storage/raft/snapshot", valores["DEN_COFRE_RAIZ"]))
     shutil.copy2(DESTINO / "cofre/chave/abertura", pasta / "cofre/abertura")
@@ -315,14 +319,14 @@ def esperar(condicao, segundos, oque):
     raise RuntimeError(f"{oque} não respondeu a tempo")
 
 
-def restaurar_bancos(conteiner, pasta, criar_bases):
+def restaurar_bancos(conteiner, pasta):
     executar = lambda *c, **k: rodar("docker", "exec", "-i", conteiner, *c, **k)  # noqa: E731
     # Os papéis com as senhas da cópia. O den_admin já existe (nasceu com o contêiner): o erro dele não importa.
     executar("psql", "-q", "-U", "den_admin", "-d", "postgres", entrada=(pasta / "banco/globais.sql").read_bytes(), aceitar_erro=True)
-    for base, dono in (("den", None), ("keycloak", "keycloak"), ("openfga", "openfga")):
-        if criar_bases and dono:
-            executar("psql", "-q", "-U", "den_admin", "-d", "postgres", "-c", f"CREATE DATABASE {base} OWNER {dono}")
-        executar("pg_restore", "-U", "den_admin", "-d", base, "--exit-on-error", entrada=(pasta / f"banco/{base}.dump").read_bytes())
+    for base in ("den", "keycloak", "openfga"):
+        # O banco vem inteiro da cópia, com as permissões dele (quem pode conectar): o que o contêiner criou ao nascer sai.
+        executar("psql", "-q", "-U", "den_admin", "-d", "postgres", "-c", f"DROP DATABASE IF EXISTS {base} WITH (FORCE)")
+        executar("pg_restore", "-U", "den_admin", "--create", "-d", "postgres", "--exit-on-error", entrada=(pasta / f"banco/{base}.dump").read_bytes())
 
 
 def conferir_banco(con, manifesto):
@@ -339,8 +343,9 @@ def conferir_banco(con, manifesto):
             problemas.append(f"a trilha da organização {org} quebra em {achada['quebra']}, e na cópia {esperada['quebra'] or 'estava inteira'}")
     if set(trilhas) - set(manifesto["trilhas"]):
         problemas.append("apareceram trilhas que não estavam na cópia")
-    if contagens != manifesto["contagens"]:
-        problemas.append(f"contagens diferentes: {contagens} na restauração, {manifesto['contagens']} na cópia")
+    diferentes = [k for k, v in manifesto["contagens"].items() if contagens.get(k) != v]
+    if diferentes:
+        problemas.append("diferente da cópia: " + "; ".join(f"{k} ({contagens.get(k)} aqui, {manifesto['contagens'][k]} na cópia)" for k in diferentes))
     return problemas, trilhas, contagens
 
 
@@ -409,10 +414,10 @@ def ensaiar(args):
             esperar(lambda: rodar("docker", "exec", banco_c, "pg_isready", "-q", "-U", "den_admin", "-d", "den", aceitar_erro=True).returncode == 0
                     and rodar("docker", "exec", banco_c, "psql", "-qAt", "-U", "den_admin", "-d", "den", "-c", "SELECT 1", aceitar_erro=True).returncode == 0,
                     120, "o banco do ensaio")
-            restaurar_bancos(banco_c, pasta, criar_bases=True)
+            restaurar_bancos(banco_c, pasta)
             # Sem rede, o banco do ensaio é consultado por dentro do contêiner, com o psql.
             def consultar(sql):
-                return rodar("docker", "exec", banco_c, "psql", "-qAt", "-F", "\t", "-U", "den_admin", "-d", "den", "-c", sql).stdout.decode().strip()
+                return rodar("docker", "exec", banco_c, "psql", "-qAt", "-F", "\t", "-U", "den_admin", "-d", "den", "-c", sql).stdout.decode().rstrip(chr(10))
             con = _ConsultaPorPsql(consultar)
             achados, trilhas, contagens = conferir_banco(con, manifesto)
             problemas += achados
@@ -517,14 +522,16 @@ def restaurar(args):
         rodar(*compose, "up", "-d", "banco")
         esperar(lambda: rodar("docker", "exec", "den-banco", "psql", "-qAt", "-U", "den_admin", "-d", "keycloak", "-c", "SELECT 1",
                               aceitar_erro=True).returncode == 0, 180, "o banco")
-        restaurar_bancos("den-banco", pasta, criar_bases=False)
+        restaurar_bancos("den-banco", pasta)
         rodar(*compose, "up", "-d", "cofre")
         valores = ler_env()
         restaurar_cofre("den-cofre", pasta, valores["DEN_COFRE_RAIZ"])
         rodar(*compose, "create", "borda")
         rodar("docker", "cp", "-", "den-borda:/", entrada=(pasta / "borda/dados.tar").read_bytes())
     aviso("Banco, cofre e borda restaurados. Subindo o resto pelo instalador...")
-    rodar("bash", str(INFRA / "subir.sh"), saida=sys.stdout)
+    # O instalador reescreve o endereço a partir do --dominio: vai o da cópia, ou a instalação mudaria de endereço.
+    dominio = valores["DEN_ENDERECO_PUBLICO"].removeprefix("https://")
+    rodar("bash", str(INFRA / "subir.sh"), "--dominio", dominio, saida=sys.stdout)
     with _banco_admin(valores) as con:
         problemas, trilhas, contagens = conferir_banco(con, manifesto)
     registrar(valores, "ensaio", agora(), not problemas, str(args.arquivo), None, None,

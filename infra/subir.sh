@@ -174,6 +174,12 @@ if [ "$(valor DEN_FGA_ESQUEMA_VERSAO)" != "$(valor OPENFGA_VERSAO)" ]; then
   definir DEN_FGA_ESQUEMA_VERSAO "$(valor OPENFGA_VERSAO)"
 fi
 compose up -d
+# A borda só lê o Caddyfile ao subir: se ele mudou (outro domínio, uma restauração), ela reinicia, ou segue com o antigo.
+RESUMO_DA_BORDA="$(sha256sum "$DESTINO/Caddyfile" | cut -c1-64)"
+if [ "$(valor DEN_BORDA_RESUMO)" != "$RESUMO_DA_BORDA" ]; then
+  docker restart den-borda >/dev/null
+  definir DEN_BORDA_RESUMO "$RESUMO_DA_BORDA"
+fi
 if [ "$(valor DEN_TEMA_RESUMO)" != "$RESUMO_DO_TEMA" ]; then
   # A cópia compactada dos arquivos do tema sobrevive ao reinício e seria servida no lugar da nova.
   docker exec den-identidade rm -rf /opt/keycloak/data/tmp/kc-gzip-cache 2>/dev/null || true
