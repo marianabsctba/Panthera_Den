@@ -6,7 +6,9 @@ RAIZ="$(cd "$(dirname "$0")/.." && pwd)"
 ENV="${1:-/opt/panthera-den/.env}"
 
 valor() { grep -m1 "^$1=" "$ENV" | cut -d= -f2-; }
-psql_den() { docker exec -i den-banco psql -q -U den_admin -d den -v ON_ERROR_STOP=1 "$@"; }
+# O primário: os dois nós do banco trocam de papel (infra/trocar_banco.sh).
+BANCO="$(valor DEN_BANCO_CONTEINER || true)"; BANCO="${BANCO:-den-banco}"
+psql_den() { docker exec -i "$BANCO" psql -q -U den_admin -d den -v ON_ERROR_STOP=1 "$@"; }
 
 psql_den <<'SQL'
 CREATE TABLE IF NOT EXISTS migracoes (

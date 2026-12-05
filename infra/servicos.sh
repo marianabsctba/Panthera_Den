@@ -37,11 +37,12 @@ separar() {
   mv "$destino.novo" "$destino"
 }
 separar "$DESTINO/segredos/api.env" DEN_API_SENHA DEN_BANCO_ENDERECO DEN_CONEXOES DEN_ENDERECO_PUBLICO DEN_EMISSOR DEN_PROVEDOR_INTERNO \
-  DEN_CLIENTE_ID DEN_CLIENTE_SEGREDO DEN_CHAVE_DE_ENTRADA DEN_FGA_ENDERECO DEN_FGA_LOJA DEN_FGA_MODELO DEN_FGA_CHAVE   DEN_PROVEDOR_ADMIN DEN_PROVEDOR_SEGREDO DEN_BASTION_ENDERECO DEN_BASTION_CHAVE DEN_COFRE_ENDERECO DEN_COFRE_API_PAPEL DEN_COFRE_API_SEGREDO DEN_COFRE_RETIRADA_PAPEL DEN_COFRE_RETIRADA_SEGREDO DEN_COFRE_SEGREDOS_PAPEL DEN_COFRE_SEGREDOS_SEGREDO DEN_CHAVE_DE_MAQUINAS DEN_COFRE_INTEGRACOES_PAPEL DEN_COFRE_INTEGRACOES_SEGREDO
-separar "$DESTINO/segredos/trabalhador.env" DEN_TRABALHADOR_SENHA DEN_BANCO_ENDERECO DEN_FGA_ENDERECO DEN_FGA_LOJA DEN_FGA_MODELO DEN_FGA_CHAVE   DEN_PROVEDOR_ADMIN DEN_PROVEDOR_SEGREDO DEN_BASTION_ENDERECO DEN_BASTION_CHAVE DEN_COFRE_ENDERECO DEN_COFRE_ROTACAO_PAPEL DEN_COFRE_ROTACAO_SEGREDO \n  DEN_COFRE_DESCOBERTA_PAPEL DEN_COFRE_DESCOBERTA_SEGREDO DEN_COFRE_INTEGRACOES_PAPEL DEN_COFRE_INTEGRACOES_SEGREDO
+  DEN_CLIENTE_ID DEN_CLIENTE_SEGREDO DEN_CHAVE_DE_ENTRADA DEN_FGA_ENDERECO DEN_FGA_LOJA DEN_FGA_MODELO DEN_FGA_CHAVE DEN_PROVEDOR_ADMIN DEN_PROVEDOR_SEGREDO DEN_BASTION_ENDERECO DEN_BASTION_CHAVE DEN_COFRE_ENDERECO DEN_COFRE_API_PAPEL DEN_COFRE_API_SEGREDO DEN_COFRE_RETIRADA_PAPEL DEN_COFRE_RETIRADA_SEGREDO DEN_COFRE_SEGREDOS_PAPEL DEN_COFRE_SEGREDOS_SEGREDO DEN_CHAVE_DE_MAQUINAS DEN_COFRE_INTEGRACOES_PAPEL DEN_COFRE_INTEGRACOES_SEGREDO
+separar "$DESTINO/segredos/trabalhador.env" DEN_TRABALHADOR_SENHA DEN_BANCO_ENDERECO DEN_FGA_ENDERECO DEN_FGA_LOJA DEN_FGA_MODELO DEN_FGA_CHAVE DEN_PROVEDOR_ADMIN DEN_PROVEDOR_SEGREDO DEN_BASTION_ENDERECO DEN_BASTION_CHAVE DEN_COFRE_ENDERECO DEN_COFRE_ROTACAO_PAPEL DEN_COFRE_ROTACAO_SEGREDO \
+  DEN_COFRE_DESCOBERTA_PAPEL DEN_COFRE_DESCOBERTA_SEGREDO DEN_COFRE_INTEGRACOES_PAPEL DEN_COFRE_INTEGRACOES_SEGREDO
 
 unidade() {
-  local nome="$1" segredos="$2" pasta="$3" comando="$4"
+  local nome="$1" segredos="$2" pasta="$3" comando="$4" extra="${5:-}"
   cat >"/etc/systemd/system/den-$nome.service" <<UNIDADE
 [Unit]
 Description=Panthera Den: $nome
@@ -56,6 +57,7 @@ Environment=PYTHONPATH=$APP/$pasta
 Environment=PYTHONDONTWRITEBYTECODE=1
 WorkingDirectory=$APP/$pasta
 ExecStart=$comando
+$extra
 Restart=always
 RestartSec=2
 NoNewPrivileges=yes
@@ -77,28 +79,74 @@ WantedBy=multi-user.target
 UNIDADE
 }
 
-# Um processo da API por núcleo. Para mais vazão, mais máquinas atrás da borda: a API não guarda estado.
-PROCESSOS="${DEN_PROCESSOS_DA_API:-$(nproc)}"
-unidade api api api "$PY -m uvicorn den_api.app:app --host 127.0.0.1 --port 8700 --workers $PROCESSOS --proxy-headers --forwarded-allow-ips 127.0.0.1 --no-server-header"
-unidade propagador trabalhador trabalhador "$PY -u -m den_trabalhador.propagador"
-unidade expirador trabalhador trabalhador "$PY -u -m den_trabalhador.expirador"
-unidade arquivador trabalhador trabalhador "$PY -u -m den_trabalhador.arquivador"
-unidade rotacionador trabalhador trabalhador "$PY -u -m den_trabalhador.rotacionador"
-unidade descobridor trabalhador trabalhador "$PY -u -m den_trabalhador.descobridor"
-unidade analista trabalhador trabalhador "$PY -u -m den_trabalhador.analista"
-unidade integrador trabalhador trabalhador "$PY -u -m den_trabalhador.integrador"
+# Cada parte do Den roda em DEN_COPIAS cópias (padrão 2): se uma cai ou trava, a outra segue. A API não guarda estado,
+# e cada cópia escuta numa porta, a partir da 8700; a borda divide os pedidos entre elas e tira da roda a que não
+# responde à saúde. Os trabalhadores travam no banco o que cada um pega (SKIP LOCKED), então duas cópias não fazem a
+# mesma coisa duas vezes. Em mais de uma máquina, cada uma roda as suas cópias, e a borda conhece todas (DEN_API_ENDERECOS).
+COPIAS="$(grep -m1 '^DEN_COPIAS=' "$DESTINO/.env" | cut -d= -f2- || true)"; COPIAS="${COPIAS:-2}"
+PROCESSOS="${DEN_PROCESSOS_DA_API:-$(( ($(nproc) + COPIAS - 1) / COPIAS ))}"
+TRABALHADORES="propagador expirador arquivador rotacionador descobridor analista integrador"
+SERVICOS=""
+for n in $(seq 1 "$COPIAS"); do
+  sufixo=""; [ "$n" -gt 1 ] && sufixo="-$n"
+  # Parar uma cópia da API é drenar antes: a saúde dela passa a dizer não, a borda a tira da roda (olha a cada 3 s), e
+  # só então o processo recebe o sinal para terminar o que estava fazendo. Ninguém fica com o pedido pendurado.
+  unidade "api$sufixo" api api "$PY -m uvicorn den_api.app:app --host 127.0.0.1 --port $((8699 + n)) --workers $PROCESSOS --proxy-headers --forwarded-allow-ips 127.0.0.1 --no-server-header --timeout-graceful-shutdown 20" \
+    "RuntimeDirectory=den-api$sufixo
+Environment=DEN_DRENO=/run/den-api$sufixo/drenar
+ExecStop=/bin/sh -c 'touch /run/den-api$sufixo/drenar; sleep 8'
+TimeoutStopSec=40"
+  SERVICOS="$SERVICOS api$sufixo"
+  for t in $TRABALHADORES; do
+    unidade "$t$sufixo" trabalhador trabalhador "$PY -u -m den_trabalhador.$t"
+    SERVICOS="$SERVICOS $t$sufixo"
+  done
+done
 
 systemctl daemon-reload
-for servico in api propagador expirador arquivador rotacionador descobridor analista integrador; do
+# Uma cópia por vez: a API só passa para a próxima cópia quando esta responde de novo e a borda já a viu (3 s).
+for servico in $SERVICOS; do
   systemctl enable --now "den-$servico" >/dev/null
   systemctl restart "den-$servico"
+  case "$servico" in
+    api*)
+      porta=8700; [ "$servico" != api ] && porta=$((8699 + ${servico#api-}))
+      for _ in $(seq 1 60); do curl -sf "http://127.0.0.1:$porta/api/saude" >/dev/null && break; sleep 1; done
+      sleep 4 ;;
+  esac
 done
+# Cópias que sobraram de quando DEN_COPIAS era maior saem.
+for unidade_velha in /etc/systemd/system/den-*-[0-9]*.service; do
+  [ -e "$unidade_velha" ] || continue
+  nome="$(basename "$unidade_velha" .service)"; nome="${nome#den-}"
+  case " $SERVICOS " in *" $nome "*) ;; *) systemctl disable --now "den-$nome" >/dev/null 2>&1 || true; rm -f "$unidade_velha" ;; esac
+done
+systemctl daemon-reload
 
 # Cópia de segurança: todo dia, como root (ela lê o banco, o cofre e o bastion pelo Docker). Só liga depois de a
 # chave existir (infra/copia.py chave); a hora vem de DEN_COPIA_HORARIO, no formato do systemd.
 mkdir -p "$APP/infra"
-cp "$RAIZ/infra/copia.py" "$APP/infra/copia.py"
-chmod 700 "$APP/infra/copia.py"
+cp "$RAIZ/infra/copia.py" "$RAIZ/infra/trocar_banco.sh" "$RAIZ/infra/vigia_do_banco.sh" "$APP/infra/"
+chmod 700 "$APP/infra/copia.py" "$APP/infra/trocar_banco.sh" "$APP/infra/vigia_do_banco.sh"
+
+# Vigia do banco: troca para a reserva se o primário cair e não voltar (DEN_TROCA_AUTOMATICA=nao desliga). Roda como
+# root, porque a troca mexe nos contêineres e nos outros serviços.
+cat >/etc/systemd/system/den-vigia-do-banco.service <<UNIDADE
+[Unit]
+Description=Panthera Den: vigia do banco
+After=docker.service
+
+[Service]
+ExecStart=/usr/bin/bash $APP/infra/vigia_do_banco.sh
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+UNIDADE
+systemctl daemon-reload
+systemctl enable --now den-vigia-do-banco >/dev/null
+systemctl restart den-vigia-do-banco
 HORARIO="$(grep -m1 '^DEN_COPIA_HORARIO=' "$DESTINO/.env" | cut -d= -f2- || true)"
 cat >/etc/systemd/system/den-copia.service <<UNIDADE
 [Unit]

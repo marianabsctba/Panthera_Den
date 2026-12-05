@@ -51,7 +51,7 @@ INFRA = Path(__file__).resolve().parent
 MAGICA = b"DENCOPIA1\n"
 PEDACO = 1 << 20
 PROJETO = "panthera-den"
-CONFIGURACAO = [".env", "Caddyfile", "docker-compose.yml", "keycloak", "bastion-kubernetes.crt", "cofre-recuperacao.json", "cofre/den.hcl"]
+CONFIGURACAO = [".env", "Caddyfile", "docker-compose.yml", "keycloak", "bastion-kubernetes.crt", "cofre-recuperacao.json"]
 TABELAS_CONTADAS = ["organizacoes", "identidades", "recursos", "concessoes", "auditoria", "gravacoes", "eventos_de_sessao", "eventos_de_elevacao"]
 
 
@@ -199,9 +199,10 @@ def _vault(endereco, metodo, rota, token, corpo=None):
 def juntar(pasta, valores):
     """Tira as partes da instalação viva para a pasta (que só o root lê)."""
     (pasta / "banco").mkdir()
-    rodar("docker", "exec", "den-banco", "pg_dumpall", "-U", "den_admin", "--globals-only", saida=open(pasta / "banco/globais.sql", "wb"))
+    primario = valores.get("DEN_BANCO_CONTEINER", "den-banco")
+    rodar("docker", "exec", primario, "pg_dumpall", "-U", "den_admin", "--globals-only", saida=open(pasta / "banco/globais.sql", "wb"))
     for base in ("den", "keycloak", "openfga"):
-        rodar("docker", "exec", "den-banco", "pg_dump", "-U", "den_admin", "-Fc", "--create", "-d", base, saida=open(pasta / f"banco/{base}.dump", "wb"))
+        rodar("docker", "exec", primario, "pg_dump", "-U", "den_admin", "-Fc", "--create", "-d", base, saida=open(pasta / f"banco/{base}.dump", "wb"))
     (pasta / "cofre").mkdir()
     (pasta / "cofre/retrato.snap").write_bytes(_vault(valores["DEN_COFRE_ENDERECO"], "GET", "sys/storage/raft/snapshot", valores["DEN_COFRE_RAIZ"]))
     shutil.copy2(DESTINO / "cofre/chave/abertura", pasta / "cofre/abertura")
@@ -506,6 +507,9 @@ def restaurar(args):
             alvo.parent.mkdir(parents=True, exist_ok=True)
             (shutil.copytree if origem.is_dir() else shutil.copy2)(origem, alvo)
         os.chmod(DESTINO / ".env", 0o600)
+        # Na restauração o nó 1 volta como primário e o 2 se refaz como reserva, seja qual for o papel deles na cópia.
+        _definir_no_env({"DEN_BANCO_1_PAPEL": "primario", "DEN_BANCO_2_PAPEL": "reserva", "DEN_BANCO_CONTEINER": "den-banco",
+                         "DEN_BANCO_ENDERECO": f"127.0.0.1:{ler_env().get('DEN_BANCO_PORTA', '5455')}"})
         rodar("chown", "-R", "1000:0", str(DESTINO / "keycloak"))
         (DESTINO / "cofre/chave").mkdir(parents=True, exist_ok=True)
         shutil.copy2(pasta / "cofre/abertura", DESTINO / "cofre/chave/abertura")
@@ -517,7 +521,7 @@ def restaurar(args):
         shutil.copytree(pasta / "bastion", DESTINO / "bastion")
         rodar("chown", "-R", "1000:1000", str(DESTINO / "bastion"))
         aviso("Configuração e bastion no lugar. Recriando o banco e o cofre...")
-        for volume in ("den-banco", "den-cofre", "den-borda-dados"):
+        for volume in ("den-banco", "den-banco-2", "den-cofre", "den-cofre-2", "den-cofre-3", "den-borda-dados"):
             rodar("docker", "volume", "rm", "-f", f"{PROJETO}_{volume}", aceitar_erro=True)
         rodar(*compose, "up", "-d", "banco")
         esperar(lambda: rodar("docker", "exec", "den-banco", "psql", "-qAt", "-U", "den_admin", "-d", "keycloak", "-c", "SELECT 1",
@@ -542,6 +546,11 @@ def restaurar(args):
 
 
 # ------------------------------------------------------------------ chave
+
+def _definir_no_env(valores):
+    linhas = [l for l in (DESTINO / ".env").read_text(encoding="utf-8").splitlines() if l.split("=", 1)[0] not in valores]
+    (DESTINO / ".env").write_text("\n".join(linhas + [f"{k}={v}" for k, v in valores.items()]) + "\n", encoding="utf-8")
+
 
 def gerar_chave(args):
     valores = ler_env()

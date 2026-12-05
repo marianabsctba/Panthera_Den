@@ -73,7 +73,8 @@ def main():
     destino = sys.argv[1]
     arquivo_env = os.path.join(destino, ".env")
     valores = ler_env(arquivo_env)
-    endereco = valores["DEN_COFRE_ENDERECO"]
+    # A iniciação é no nó 1, direto: antes dela nenhum nó responde como pronto, e o endereço da borda não acha ninguém.
+    endereco = valores.get("DEN_COFRE_NO_1", "http://127.0.0.1:8210")
 
     saude = esperar_cofre(endereco)
     if not saude.get("initialized"):
@@ -95,7 +96,8 @@ def main():
 
     # Destrancado não é pronto: o armazenamento embutido ainda escolhe o nó ativo por alguns segundos.
     for _ in range(60):
-        if (pedir(endereco, "GET", "sys/leader") or {}).get("is_self"):
+        lider = pedir(endereco, "GET", "sys/leader") or {}
+        if lider.get("is_self") or lider.get("leader_address"):
             break
         time.sleep(2)
     else:
@@ -132,7 +134,8 @@ def main():
         with urllib.request.urlopen(r, context=contexto) as resposta:
             corpo = resposta.read()
             return json.loads(corpo) if corpo else None
-    dados = {"name": "den-cofre", "backend_type": "openbao", "address": endereco, "tls_skip_verify": False, "allowed_paths": ["den/"],
+    # O bastion lê pelo endereço da borda, que leva sempre ao nó ativo do cofre (o que acabou de ser gravado).
+    dados = {"name": "den-cofre", "backend_type": "openbao", "address": valores.get("DEN_COFRE_ENDERECO", endereco), "tls_skip_verify": False, "allowed_paths": ["den/"],
              "auth": {"method": "AppRole", "role_id": valores["DEN_COFRE_BASTION_PAPEL"], "secret_id": valores["DEN_COFRE_BASTION_SEGREDO"]}}
     existente = [b for b in bastion("GET", "/secret-backends") if b["name"] == "den-cofre"]
     if existente:

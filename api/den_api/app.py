@@ -26,7 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "trabalhador"))
 from den_api import (acessos, administracao, analise, catalogo, descoberta, entrada, epm, governanca, integracao, integracoes,  # noqa: E402
                      maquinas, retirada)
 from den_api.nucleo import COOKIE, HORAS_DE_SESSAO, ler_env, origem, resumo_do_token  # noqa: E402
-from den_trabalhador import autorizacao, bastion, cofre, provedor  # noqa: E402
+from den_trabalhador import autorizacao, bastion, cofre, comum, provedor  # noqa: E402
 
 log = logging.getLogger("den_api")
 ESTATICO = Path(__file__).parent / "estatico"
@@ -59,6 +59,9 @@ async def ciclo_de_vida(app):
     app.state.cofre_das_integracoes = cofre.Cofre.das_integracoes(valores) if valores.get("DEN_COFRE_INTEGRACOES_SEGREDO") else None
     # Sem a chave, nenhum token de máquina é aceito: um valor que ninguém conhece no lugar dela.
     app.state.chave_de_maquinas = valores.get("DEN_CHAVE_DE_MAQUINAS") or secrets.token_hex(32)
+    # Cada processo da API diz ao banco que está vivo; a tela Instalação conta as cópias pela porta de cada uma.
+    porta = next((sys.argv[i + 1] for i, a in enumerate(sys.argv[:-1]) if a == "--port"), "?")
+    comum.bater(app.state.banco, "api", f"porta {porta}")
     yield
     app.state.banco.close()
 
@@ -91,7 +94,11 @@ async def cabecalhos(request: Request, chamada):
 
 @app.get("/api/saude")
 def saude(request: Request):
-    """Para quem monitora e para o balanceador: diz se esta cópia fala com o banco, e nada além disso."""
+    """Para quem monitora e para o balanceador: diz se esta cópia fala com o banco, e nada além disso. Cópia que está
+    sendo parada (o systemd cria o arquivo de dreno antes do sinal) diz que não, para a borda parar de mandar pedidos."""
+    dreno = os.getenv("DEN_DRENO")
+    if dreno and os.path.exists(dreno):
+        return Response('{"drenando": true}', status_code=503, media_type="application/json")
     try:
         with request.app.state.banco.connection(timeout=2) as con:
             con.execute("SELECT 1")

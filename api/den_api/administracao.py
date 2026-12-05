@@ -1,7 +1,10 @@
 """Panorama, auditoria e organizações."""
 
 import logging
+import os
 import re
+
+import httpx
 
 import psycopg
 from psycopg.types.json import Jsonb
@@ -136,3 +139,35 @@ def ver_copias(request: Request, sessao=Depends(exige_plataforma)):
                       coalesce((SELECT max(terminou_em) FROM copias WHERE tipo = 'ensaio' AND ok) < now() - interval '31 days', true) AS ensaio_atrasado"""
         ).fetchone()
     return {**situacao, "registros": linhas}
+
+
+def _sondar(endereco, rota, timeout=1.5):
+    try:
+        return httpx.get(f"http://{endereco}{rota}", timeout=timeout).status_code
+    except httpx.HTTPError:
+        return None
+
+
+@rotas.get("/api/instalacao/alta-disponibilidade")
+def ver_alta_disponibilidade(request: Request, sessao=Depends(exige_plataforma)):
+    """Quem está de pé em cada parte da célula: as cópias da API e dos trabalhadores (pelo batimento de cada processo), os
+    nós do banco (pela replicação, vista do primário), os do cofre e os do motor (pela saúde de cada um)."""
+    with da_organizacao(request, sessao) as con:
+        processos = con.execute("""SELECT nome, maquina, pid, detalhe, iniciado_em, visto_em, visto_em > now() - interval '30 seconds' AS vivo
+                                     FROM processos WHERE visto_em > now() - interval '1 hour' ORDER BY nome, maquina, detalhe, pid""").fetchall()
+        reservas = con.execute("SELECT * FROM den_estado_da_replicacao()").fetchall()
+        trocas = con.execute("SELECT quando, detalhes FROM eventos_da_instalacao WHERE tipo = 'troca_de_banco' ORDER BY quando DESC LIMIT 10").fetchall()
+    nos_do_banco = ["den_banco_1", "den_banco_2"]
+    nomes_das_reservas = {r["no"] for r in reservas}
+    primario = next((n for n in nos_do_banco if n not in nomes_das_reservas), None)
+    banco = [{"no": n, "papel": "primário" if n == primario else "reserva",
+              "estado": "de pé" if n == primario else next((r["estado"] for r in reservas if r["no"] == n), "fora"),
+              "atraso_bytes": next((r["atraso_bytes"] for r in reservas if r["no"] == n), None),
+              "sincrona": next((r["sincrona"] for r in reservas if r["no"] == n), None)} for n in nos_do_banco]
+    cofre = []
+    for i, endereco in enumerate(os.getenv("DEN_COFRE_NOS", "127.0.0.1:8210 127.0.0.1:8212 127.0.0.1:8214").split(), 1):
+        codigo = _sondar(endereco, "/v1/sys/health")
+        cofre.append({"no": f"cofre {i}", "estado": {200: "ativo", 429: "seguidor", 473: "seguidor"}.get(codigo, "fora" if codigo is None else f"com problema ({codigo})")})
+    motor = [{"no": f"motor {i}", "estado": "de pé" if _sondar(endereco, "/healthz") == 200 else "fora"}
+             for i, endereco in enumerate(os.getenv("DEN_FGA_NOS", "127.0.0.1:8280 127.0.0.1:8282").split(), 1)]
+    return {"processos": processos, "banco": banco, "cofre": cofre, "motor": motor, "trocas_de_banco": trocas}

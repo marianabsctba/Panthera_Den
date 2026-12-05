@@ -1,30 +1,62 @@
 # Uma célula do Den. Portas só em 127.0.0.1: quem fala com a rede é a borda.
 # Para crescer, sobe outra célula igual e o roteador manda cada organização para a sua (docs/arquitetura.md).
 services:
+  # O banco em dois nós: um primário e uma reserva que recebe cada mudança em tempo real (infra/banco/no.sh). Quem usa o
+  # banco pelo Docker chega no primário pelo nome banco-primario, que vai junto com o papel; de fora, pela porta do
+  # primário (DEN_BANCO_ENDERECO). A troca de papéis é o infra/trocar_banco.sh.
   banco:
     image: postgres:18
     container_name: den-banco
-    command: ["postgres", "-c", "max_connections=400", "-c", "shared_buffers=512MB", "-c", "wal_compression=on",
-              "-c", "log_min_duration_statement=500"]
-    environment:
+    entrypoint: ["bash", "/den/no.sh"]
+    command: &postgres ["postgres", "-c", "max_connections=400", "-c", "shared_buffers=512MB", "-c", "wal_compression=on",
+              "-c", "log_min_duration_statement=500", "-c", "wal_keep_size=2GB", "-c", "hot_standby=on",
+              "-c", "synchronous_standby_names=${DEN_BANCO_SINCRONO:-}"]
+    environment: &ambiente_do_banco
       POSTGRES_USER: den_admin
       POSTGRES_PASSWORD: ${BANCO_SENHA}
       POSTGRES_DB: den
       KEYCLOAK_SENHA: ${KEYCLOAK_BANCO_SENHA}
       OPENFGA_SENHA: ${OPENFGA_BANCO_SENHA}
+      REPLICACAO_SENHA: ${DEN_REPLICACAO_SENHA}
+      DEN_REPLICACAO_SENHA: ${DEN_REPLICACAO_SENHA}
+      DEN_PAPEL: ${DEN_BANCO_1_PAPEL:-primario}
+      DEN_NO: den_banco_1
     ports:
       - "127.0.0.1:${DEN_BANCO_PORTA:-5455}:5432"
     volumes:
       - den-banco:/var/lib/postgresql
       - ./banco/iniciar.sh:/docker-entrypoint-initdb.d/iniciar.sh:ro
-    healthcheck:
+      - ./banco/no.sh:/den/no.sh:ro
+    healthcheck: &saude_do_banco
       test: ["CMD-SHELL", "pg_isready -U den_admin -d den"]
       interval: 5s
       timeout: 5s
       retries: 60
       start_period: 30s
     restart: unless-stopped
-    networks: [den]
+    networks:
+      den:
+        aliases: ["banco-${DEN_BANCO_1_PAPEL:-primario}"]
+
+  banco-2:
+    image: postgres:18
+    container_name: den-banco-2
+    entrypoint: ["bash", "/den/no.sh"]
+    command: *postgres
+    environment:
+      <<: *ambiente_do_banco
+      DEN_PAPEL: ${DEN_BANCO_2_PAPEL:-reserva}
+      DEN_NO: den_banco_2
+    ports:
+      - "127.0.0.1:${DEN_BANCO_2_PORTA:-5456}:5432"
+    volumes:
+      - den-banco-2:/var/lib/postgresql
+      - ./banco/no.sh:/den/no.sh:ro
+    healthcheck: *saude_do_banco
+    restart: unless-stopped
+    networks:
+      den:
+        aliases: ["banco-${DEN_BANCO_2_PAPEL:-reserva}"]
 
   # Provedor de identidade: login, MFA, passkeys, OIDC e SAML. Sem alteração no código dele.
   identidade:
@@ -36,7 +68,7 @@ services:
         condition: service_healthy
     environment:
       KC_DB: postgres
-      KC_DB_URL: jdbc:postgresql://banco:5432/keycloak
+      KC_DB_URL: jdbc:postgresql://banco-primario:5432/keycloak
       KC_DB_USERNAME: keycloak
       KC_DB_PASSWORD: ${KEYCLOAK_BANCO_SENHA}
       KC_HOSTNAME: ${DEN_ENDERECO_PUBLICO}/identidade
@@ -76,7 +108,7 @@ services:
         condition: service_healthy
     environment:
       OPENFGA_DATASTORE_ENGINE: postgres
-      OPENFGA_DATASTORE_URI: postgres://openfga:${OPENFGA_BANCO_SENHA}@banco:5432/openfga?sslmode=disable
+      OPENFGA_DATASTORE_URI: postgres://openfga:${OPENFGA_BANCO_SENHA}@banco-primario:5432/openfga?sslmode=disable
     networks: [den]
 
   # Motor de autorização (modelo Zanzibar). Responde "pode ou não pode" para os sistemas da organização.
@@ -89,7 +121,7 @@ services:
         condition: service_healthy
     environment:
       OPENFGA_DATASTORE_ENGINE: postgres
-      OPENFGA_DATASTORE_URI: postgres://openfga:${OPENFGA_BANCO_SENHA}@banco:5432/openfga?sslmode=disable
+      OPENFGA_DATASTORE_URI: postgres://openfga:${OPENFGA_BANCO_SENHA}@banco-primario:5432/openfga?sslmode=disable
       OPENFGA_DATASTORE_MAX_OPEN_CONNS: "60"
       OPENFGA_AUTHN_METHOD: preshared
       OPENFGA_AUTHN_PRESHARED_KEYS: ${DEN_FGA_CHAVE}
@@ -107,7 +139,36 @@ services:
     restart: unless-stopped
     networks: [den]
 
-  # Cofre: as senhas dos servidores que não aceitam chave. O Den só escreve, o bastion só lê, e ninguém vê de volta.
+  # A segunda cópia do motor: o mesmo banco, outra porta. A borda junta as duas em 127.0.0.1:8290.
+  autorizacao-2:
+    image: openfga/openfga:${OPENFGA_VERSAO}
+    container_name: den-autorizacao-2
+    command: ["run"]
+    depends_on:
+      banco:
+        condition: service_healthy
+    environment:
+      OPENFGA_DATASTORE_ENGINE: postgres
+      OPENFGA_DATASTORE_URI: postgres://openfga:${OPENFGA_BANCO_SENHA}@banco-primario:5432/openfga?sslmode=disable
+      OPENFGA_DATASTORE_MAX_OPEN_CONNS: "60"
+      OPENFGA_AUTHN_METHOD: preshared
+      OPENFGA_AUTHN_PRESHARED_KEYS: ${DEN_FGA_CHAVE}
+      OPENFGA_PLAYGROUND_ENABLED: "false"
+      OPENFGA_LOG_FORMAT: json
+      OPENFGA_CHECK_QUERY_CACHE_ENABLED: "true"
+    ports:
+      - "127.0.0.1:8282:8080"
+      - "127.0.0.1:8283:8081"
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/grpc_health_probe", "-addr=127.0.0.1:8081"]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+    restart: unless-stopped
+    networks: [den]
+
+  # Cofre: as senhas dos servidores que não aceitam chave. Três nós num cluster Raft (infra/cofre/den.hcl): com um fora,
+  # os outros seguem. A borda junta os três em 127.0.0.1:8291.
   cofre:
     image: openbao/openbao:${OPENBAO_VERSAO}
     container_name: den-cofre
@@ -115,14 +176,42 @@ services:
     ports:
       - "127.0.0.1:8210:8200"
     volumes:
-      - ./cofre/den.hcl:/openbao/config/den.hcl:ro
+      - ./cofre/den-1.hcl:/openbao/config/den.hcl:ro
       - ./cofre/chave:/openbao/chave:ro
       - den-cofre:/openbao/file
-    healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8200/v1/sys/health >/dev/null 2>&1"]
+    healthcheck: &saude_do_cofre
+      test: ["CMD-SHELL", "wget -qO- 'http://127.0.0.1:8200/v1/sys/health?standbyok=true' >/dev/null 2>&1"]
       interval: 5s
       timeout: 5s
       retries: 60
+    restart: unless-stopped
+    networks: [den]
+
+  cofre-2:
+    image: openbao/openbao:${OPENBAO_VERSAO}
+    container_name: den-cofre-2
+    command: ["server", "-config=/openbao/config/den.hcl"]
+    ports:
+      - "127.0.0.1:8212:8200"
+    volumes:
+      - ./cofre/den-2.hcl:/openbao/config/den.hcl:ro
+      - ./cofre/chave:/openbao/chave:ro
+      - den-cofre-2:/openbao/file
+    healthcheck: *saude_do_cofre
+    restart: unless-stopped
+    networks: [den]
+
+  cofre-3:
+    image: openbao/openbao:${OPENBAO_VERSAO}
+    container_name: den-cofre-3
+    command: ["server", "-config=/openbao/config/den.hcl"]
+    ports:
+      - "127.0.0.1:8214:8200"
+    volumes:
+      - ./cofre/den-3.hcl:/openbao/config/den.hcl:ro
+      - ./cofre/chave:/openbao/chave:ro
+      - den-cofre-3:/openbao/file
+    healthcheck: *saude_do_cofre
     restart: unless-stopped
     networks: [den]
 
@@ -153,7 +242,10 @@ services:
 
 volumes:
   den-banco:
+  den-banco-2:
   den-cofre:
+  den-cofre-2:
+  den-cofre-3:
   den-borda-dados:
   den-borda-config:
 

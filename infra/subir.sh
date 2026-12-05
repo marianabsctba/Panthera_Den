@@ -65,6 +65,11 @@ esac
 # Com porta própria (outra instalação na mesma máquina já usa a 443), a borda não abre a 80 para redirecionar.
 REDIRECIONAR=""
 case "$DOMINIO" in *:*) REDIRECIONAR="auto_https disable_redirects" ;; esac
+# A API roda em DEN_COPIAS cópias (infra/servicos.sh), a partir da porta 8700; em mais de uma máquina, DEN_API_ENDERECOS
+# lista todas. A borda divide os pedidos e tira da roda a cópia que não responde à saúde.
+COPIAS="$(valor DEN_COPIAS || true)"; COPIAS="${COPIAS:-2}"
+API_ENDERECOS="$(valor DEN_API_ENDERECOS || true)"
+[ -n "$API_ENDERECOS" ] || API_ENDERECOS="$(for n in $(seq 1 "$COPIAS"); do printf '127.0.0.1:%s ' $((8699 + n)); done)"
 cat >"$DESTINO/Caddyfile" <<CADDY
 {
   # A administração da borda fica numa porta só dela, para não disputar com outra borda na mesma máquina.
@@ -98,7 +103,41 @@ $DOMINIO {
     reverse_proxy @provedor 127.0.0.1:8180
     @resto_do_provedor path /identidade/*
     respond @resto_do_provedor 404
-    reverse_proxy 127.0.0.1:8700
+    reverse_proxy $API_ENDERECOS {
+      lb_policy round_robin
+      # Cópia que caiu no meio: o pedido tenta a próxima, até 10 segundos.
+      lb_try_duration 10s
+      lb_try_interval 250ms
+      health_uri /api/saude
+      health_interval 3s
+      health_timeout 2s
+      fail_duration 30s
+    }
+  }
+}
+
+# Por dentro, só na própria máquina: os três nós do cofre atrás de um endereço só, que leva sempre ao nó ativo. Os outros
+# respondem leituras com a cópia deles, que pode estar um instante atrás (uma senha recém-trocada, recém-apagada): a
+# saúde só diz sim no ativo (200; o seguidor responde 429), e quando o líder muda, a borda acha o novo em segundos.
+http://127.0.0.1:8291 {
+  bind 127.0.0.1
+  reverse_proxy 127.0.0.1:8210 127.0.0.1:8212 127.0.0.1:8214 {
+    lb_try_duration 10s
+    lb_try_interval 250ms
+    health_uri /v1/sys/health
+    health_interval 3s
+    fail_duration 30s
+  }
+}
+
+# Por dentro, só na própria máquina: o motor de autorização em duas cópias, atrás de um endereço só.
+http://127.0.0.1:8290 {
+  bind 127.0.0.1
+  reverse_proxy 127.0.0.1:8280 127.0.0.1:8282 {
+    lb_try_duration 5s
+    health_uri /healthz
+    health_interval 3s
+    fail_duration 30s
   }
 }
 CADDY
@@ -147,7 +186,12 @@ bash "$BASE/bastion.sh" "$DESTINO" antes
 
 # Cofre: configuração e chave de abertura. A chave nasce uma vez e nunca é trocada por este script.
 mkdir -p "$DESTINO/cofre/chave"
-cp "$BASE/cofre/den.hcl" "$DESTINO/cofre/den.hcl"
+# Um arquivo por nó do cluster, com o nome e o endereço dele.
+for n in 1 2 3; do
+  nome=cofre; [ "$n" -gt 1 ] && nome="cofre-$n"
+  sed -e "s/__NO__/$n/" -e "s/__NOME__/$nome/" "$BASE/cofre/den.hcl" >"$DESTINO/cofre/den-$n.hcl"
+done
+rm -f "$DESTINO/cofre/den.hcl"
 [ -f "$DESTINO/cofre/chave/abertura" ] || head -c 32 /dev/urandom >"$DESTINO/cofre/chave/abertura"
 chown -R 100:1000 "$DESTINO/cofre"
 chmod 700 "$DESTINO/cofre/chave"
@@ -158,18 +202,40 @@ compose() { docker compose --env-file .env -p panthera-den "$@"; }
 # Contêiner novo que não alcança o banco é sinal de regras de rede apagadas por outro Docker na mesma máquina
 # (como várias distros WSL dividindo a rede). Reiniciar o Docker desta instalação as recoloca.
 rede_ok() { docker run --rm --network panthera-den_den "postgres:18" pg_isready -q -h banco -t 5; }
+# O banco tem dois nós (infra/banco/no.sh); qual é o primário fica no .env e muda na troca (infra/trocar_banco.sh).
+BANCO="$(valor DEN_BANCO_CONTEINER || true)"; BANCO="${BANCO:-den-banco}"
+if [ "$BANCO" = den-banco-2 ]; then SERVICO_DO_PRIMARIO=banco-2; RESERVA=den-banco; else SERVICO_DO_PRIMARIO=banco; RESERVA=den-banco-2; fi
+# Cofre que era de um nó só: o endereço de cluster dele era 127.0.0.1, que os outros nós não alcançam. Uma vez, pelo
+# caminho de recuperação do próprio Raft (peers.json), ele passa a se anunciar como cofre:8201.
+if docker volume inspect panthera-den_den-cofre >/dev/null 2>&1 && [ ! -f "$DESTINO/cofre/cluster" ]; then
+  compose stop cofre >/dev/null 2>&1 || true
+  docker run --rm --user 0 --entrypoint sh -v panthera-den_den-cofre:/dados "openbao/openbao:$(valor OPENBAO_VERSAO)" -c \
+    '[ -d /dados/raft ] && echo "[{\"id\": \"den-cofre-1\", \"address\": \"cofre:8201\", \"non_voter\": false}]" >/dados/raft/peers.json && chown openbao:openbao /dados/raft/peers.json || true'
+fi
+touch "$DESTINO/cofre/cluster"
 for tentativa in 1 2 3; do
-  compose up -d banco && break
+  compose up -d "$SERVICO_DO_PRIMARIO" && break
   sleep 5
 done
 for tentativa in 1 2; do
   rede_ok && break
   echo "A rede dos contêineres não responde: reiniciando o Docker desta instalação." >&2
-  systemctl restart docker; sleep 10; compose up -d banco
+  systemctl restart docker; sleep 10; compose up -d "$SERVICO_DO_PRIMARIO"
 done
+# O papel de replicação e a entrada dele no pg_hba, para a reserva copiar o primário (instalações de antes da reserva).
+until docker exec "$BANCO" pg_isready -q -U den_admin; do sleep 2; done
+docker exec "$BANCO" sh -c 'grep -q den_replicacao "$PGDATA/pg_hba.conf" || echo "host replication den_replicacao all scram-sha-256" >>"$PGDATA/pg_hba.conf"'
+docker exec -i "$BANCO" psql -q -U den_admin -d den -v ON_ERROR_STOP=1 -v senha="$(valor DEN_REPLICACAO_SENHA)" <<'SQL' >/dev/null
+SELECT NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'den_replicacao') AS falta \gset
+\if :falta
+CREATE ROLE den_replicacao REPLICATION LOGIN;
+\endif
+ALTER ROLE den_replicacao PASSWORD :'senha';
+SELECT pg_reload_conf();
+SQL
 # O esquema do motor só muda com a versão dele.
 if [ "$(valor DEN_FGA_ESQUEMA_VERSAO)" != "$(valor OPENFGA_VERSAO)" ]; then
-  until docker exec den-banco pg_isready -q -U den_admin; do sleep 2; done
+  until docker exec "$BANCO" pg_isready -q -U den_admin; do sleep 2; done
   compose run --rm autorizacao-esquema >/dev/null
   definir DEN_FGA_ESQUEMA_VERSAO "$(valor OPENFGA_VERSAO)"
 fi
@@ -193,8 +259,15 @@ esperar() {
   done
   echo "$1 não ficou de pé. Veja: docker logs $1" >&2; exit 1
 }
-esperar den-banco
+esperar "$BANCO"
+esperar "$RESERVA"
+esperar den-cofre
+esperar den-cofre-2
+esperar den-cofre-3
+definir DEN_COFRE_ENDERECO "http://127.0.0.1:8291"
 esperar den-autorizacao
+esperar den-autorizacao-2
+definir DEN_FGA_ENDERECO "http://127.0.0.1:8290"
 esperar den-identidade
 
 bash "$BASE/migrar.sh" "$DESTINO/.env"
@@ -217,7 +290,7 @@ if [ "$(valor DEN_FGA_MODELO_RESUMO)" != "$RESUMO_DO_MODELO" ]; then
 fi
 
 # A primeira organização é a da instalação: quem administra a plataforma mora nela.
-docker exec -i den-banco psql -q -U den_admin -d den -v ON_ERROR_STOP=1 \
+docker exec -i "$BANCO" psql -q -U den_admin -d den -v ON_ERROR_STOP=1 \
   -v apelido="$APELIDO" -v nome="$ORGANIZACAO" -v email="$EMAIL" -v pessoa="$NOME" <<'SQL'
 SELECT NOT EXISTS (SELECT 1 FROM organizacoes) AND :'email' <> '' AS vazia \gset
 \if :vazia

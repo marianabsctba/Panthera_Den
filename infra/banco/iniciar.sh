@@ -10,3 +10,9 @@ CREATE DATABASE keycloak OWNER keycloak;
 CREATE DATABASE openfga OWNER openfga;
 REVOKE ALL ON DATABASE den FROM PUBLIC;
 SQL
+
+# A reserva (infra/banco/no.sh) copia este banco e recebe cada mudança por um papel só de replicação.
+psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v senha="$REPLICACAO_SENHA" <<'SQL'
+CREATE ROLE den_replicacao REPLICATION LOGIN PASSWORD :'senha';
+SQL
+echo "host replication den_replicacao all scram-sha-256" >>"$PGDATA/pg_hba.conf"

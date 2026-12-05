@@ -1,4 +1,5 @@
-import { Alert, Code, Group, SimpleGrid, Stack, Text } from "@mantine/core";
+import { Alert, Badge, Code, Group, SimpleGrid, Stack, Text } from "@mantine/core";
+import { useEffect } from "react";
 
 import { useDados } from "../api";
 import { Cabecalho, Carregando, Data, Estado, Numero, Painel, Tabela } from "../componentes";
@@ -11,6 +12,72 @@ interface Registro {
 interface Copias {
   ultima_copia: string | null; ultimo_ensaio: string | null; ultima_deu_certo: boolean | null; copia_atrasada: boolean; ensaio_atrasado: boolean;
   registros: Registro[];
+}
+
+interface Processo { nome: string; maquina: string; pid: number; detalhe: string | null; visto_em: string; vivo: boolean }
+interface No { no: string; estado: string; papel?: string; atraso_bytes?: number | null; sincrona?: boolean | null }
+interface AltaDisponibilidade { processos: Processo[]; banco: No[]; cofre: No[]; motor: No[]; trocas_de_banco: { quando: string; detalhes: Record<string, string | number> }[] }
+
+const PARTES: [string, string][] = [
+  ["api", "API"], ["propagador", "Propagador"], ["expirador", "Expirador"], ["arquivador", "Arquivador"], ["rotacionador", "Rotacionador"],
+  ["descobridor", "Descobridor"], ["analista", "Analista de sessão"], ["integrador", "Integrador"],
+];
+
+/** Uma cópia é um processo (trabalhador) ou uma porta (a API, que tem vários processos por cópia). */
+function copias(processos: Processo[], nome: string) {
+  const chave = (p: Processo) => `${p.maquina}/${nome === "api" ? p.detalhe : p.pid}`;
+  const dele = processos.filter((p) => p.nome === nome);
+  return { vivas: new Set(dele.filter((p) => p.vivo).map(chave)).size, maquinas: new Set(dele.filter((p) => p.vivo).map((p) => p.maquina)).size };
+}
+
+const cor = (vivas: number) => (vivas === 0 ? "red" : vivas === 1 ? "orange" : "green");
+
+function Nos({ nos }: { nos: No[] }) {
+  return (
+    <Group gap={6}>
+      {nos.map((n) => {
+        const bom = ["de pé", "ativo", "seguidor", "streaming"].includes(n.estado);
+        return (
+          <Badge key={n.no} size="sm" variant="light" tt="none" color={bom ? "green" : "red"}>
+            {n.no}{n.papel ? `: ${n.papel}` : ""}, {n.estado}{n.atraso_bytes ? `, ${tamanho(n.atraso_bytes)} atrás` : ""}
+          </Badge>
+        );
+      })}
+    </Group>
+  );
+}
+
+function AltaDisponibilidadePainel() {
+  const { dados, erro, recarregar } = useDados<AltaDisponibilidade>("/api/instalacao/alta-disponibilidade");
+  useEffect(() => {
+    const relogio = setInterval(recarregar, 10000);
+    return () => clearInterval(relogio);
+  }, [recarregar]);
+  if (!dados) return <Painel titulo="Alta disponibilidade"><Carregando erro={erro} /></Painel>;
+  const linhas = [
+    ...PARTES.map(([nome, rotulo]) => {
+      const c = copias(dados.processos, nome);
+      return { parte: rotulo, oque: <Badge size="sm" variant="light" tt="none" color={cor(c.vivas)}>{c.vivas} {c.vivas === 1 ? "cópia" : "cópias"} de pé</Badge>,
+        nota: c.vivas === 0 ? "parado: nada desta parte está rodando" : c.vivas === 1 ? "uma cópia só: se ela cair, a parte para" : `em ${c.maquinas} ${c.maquinas === 1 ? "máquina" : "máquinas"}` };
+    }),
+    { parte: "Banco", oque: <Nos nos={dados.banco} />, nota: dados.banco.some((n) => n.estado === "fora") ? "sem reserva: se o primário cair, o Den para" : "a reserva recebe cada mudança e assume sozinha se o primário cair" },
+    { parte: "Cofre", oque: <Nos nos={dados.cofre} />, nota: `${dados.cofre.filter((n) => n.estado !== "fora").length} de ${dados.cofre.length} nós; com a maioria de pé, segue` },
+    { parte: "Motor de autorização", oque: <Nos nos={dados.motor} />, nota: "a borda manda para o que estiver de pé" },
+  ];
+  return (
+    <Painel titulo="Alta disponibilidade">
+      <Stack gap="sm">
+        <Tabela linhas={linhas} chave={(l) => l.parte} vazio="" colunas={[
+          { titulo: "Parte", celula: (l) => <Text size="sm" style={{ whiteSpace: "nowrap" }}>{l.parte}</Text> },
+          { titulo: "Agora", celula: (l) => l.oque },
+          { titulo: "", celula: (l) => <Text size="xs" c="dimmed">{l.nota}</Text> },
+        ]} />
+        {dados.trocas_de_banco.length > 0 && (
+          <Text size="xs" c="dimmed">Última troca do banco: <Data valor={dados.trocas_de_banco[0].quando} />, {String(dados.trocas_de_banco[0].detalhes.motivo)}, de {String(dados.trocas_de_banco[0].detalhes.de)} para {String(dados.trocas_de_banco[0].detalhes.para)}, escritas paradas por {String(dados.trocas_de_banco[0].detalhes.segundos)} s.</Text>
+        )}
+      </Stack>
+    </Painel>
+  );
 }
 
 const tamanho = (bytes: number | null) => (bytes === null ? "-" : bytes > 1 << 30 ? `${(bytes / (1 << 30)).toFixed(1)} GiB` : `${(bytes / (1 << 20)).toFixed(1)} MiB`);
@@ -31,8 +98,9 @@ export function Instalacao() {
   if (!dados) return <><Cabecalho titulo="Instalação" ajuda="Cópias de segurança e ensaios de restauração." /><Carregando erro={erro} /></>;
   return (
     <>
-      <Cabecalho titulo="Instalação" ajuda="O que mantém esta célula de pé. A cópia sai todo dia, cifrada para uma chave cuja parte privada fica fora da máquina; o ensaio restaura a cópia de lado, sem tocar na instalação, e confere a trilha de cada organização, o cofre e o bastion." />
+      <Cabecalho titulo="Instalação" ajuda="O que mantém esta célula de pé. Cada parte roda em mais de uma cópia ou nó: a tabela mostra quantas estão respondendo agora. A cópia sai todo dia, cifrada para uma chave cuja parte privada fica fora da máquina; o ensaio restaura a cópia de lado, sem tocar na instalação, e confere a trilha de cada organização, o cofre e o bastion." />
       <Stack>
+        <AltaDisponibilidadePainel />
         {(dados.copia_atrasada || dados.ultima_deu_certo === false) && (
           <Alert color="red" variant="light" p="xs"><Text size="sm">{dados.ultima_copia
             ? `A última cópia que deu certo é de ${quando(dados.ultima_copia)}.${dados.ultima_deu_certo === false ? " A mais recente falhou: veja o erro abaixo." : ""}`
