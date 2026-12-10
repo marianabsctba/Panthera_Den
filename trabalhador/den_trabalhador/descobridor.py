@@ -20,7 +20,7 @@ import time
 import httpx
 from psycopg.types.json import Jsonb
 
-from den_trabalhador import bastion, cofre, comum, troca, troca_banco
+from den_trabalhador import bastion, cofre, comum, troca, troca_ad, troca_banco
 from den_trabalhador.rotacionador import _explicar as explicar
 
 INTERVALO = 15
@@ -179,6 +179,9 @@ def contas_do_destino(recurso, cofre_, portao):
         return contas_mysql(recurso, senha)
     if protocolo == "kubernetes":
         return contas_kubernetes(recurso, senha)
+    if protocolo == "ad":
+        return troca_ad.contas_privilegiadas(recurso["alvo_host"], recurso["alvo_porta"], recurso["alvo_usuario"], senha,
+                                             recurso["alvo_conferir_certificado"])
     raise RuntimeError("o Den ainda não descobre contas neste tipo de destino")
 
 
@@ -225,7 +228,7 @@ def agendar(con):
            SELECT r.organizacao_id, r.id, 'agenda', 'Den: descoberta'
              FROM recursos r
             WHERE r.alvo_autenticacao = 'senha' AND r.credencial_gravada_em IS NOT NULL
-              AND r.alvo_protocolo IN ('ssh', 'postgres', 'mysql', 'kubernetes')
+              AND r.alvo_protocolo IN ('ssh', 'postgres', 'mysql', 'kubernetes', 'ad')
               AND NOT EXISTS (SELECT 1 FROM varreduras v WHERE v.recurso_id = r.id
                                AND (v.estado = 'pendente' OR v.pedida_em > now() - make_interval(hours => %s)))
            ON CONFLICT DO NOTHING RETURNING id""", (HORAS_ENTRE_VARREDURAS,)).fetchall())

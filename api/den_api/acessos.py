@@ -44,7 +44,8 @@ def _avisar_bastion(con, organizacao_id, tipo, identidade_id, direito_id, conces
                   r.alvo_conferir_certificado,
                   r.organizacao_id, d.nome AS direito
              FROM identidades i, direitos d JOIN recursos r ON r.id = d.recurso_id
-            WHERE i.id = %s AND d.id = %s AND i.tipo = 'pessoa' AND i.email IS NOT NULL AND r.alvo_host IS NOT NULL""",
+            WHERE i.id = %s AND d.id = %s AND i.tipo = 'pessoa' AND i.email IS NOT NULL AND r.alvo_host IS NOT NULL
+              AND r.alvo_protocolo <> 'ad'""",
         (identidade_id, direito_id)).fetchone()
     if not alvo:
         return

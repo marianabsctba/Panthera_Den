@@ -19,9 +19,9 @@ export function falta(valor: string | null | undefined) {
 export const TIPOS: Record<string, string> = { pessoa: "Pessoa", maquina: "Máquina", agente: "Agente de IA" };
 export const PERFIS: Record<string, string> = { administrador: "Administração", aprovador: "Aprovação", auditor: "Auditoria", membro: "Membro" };
 export const ESTADOS: Record<string, string> = { ativa: "Ativa", suspensa: "Suspensa", desligada: "Desligada" };
-export const TIPOS_DE_RECURSO: Record<string, string> = { aplicacao: "Aplicação", servidor: "Servidor", banco: "Banco de dados", cluster: "Cluster Kubernetes", segredo: "Segredo de aplicação", nuvem: "Nuvem", rede: "Rede" };
+export const TIPOS_DE_RECURSO: Record<string, string> = { aplicacao: "Aplicação", servidor: "Servidor", banco: "Banco de dados", cluster: "Cluster Kubernetes", segredo: "Segredo de aplicação", diretorio: "Conta do Active Directory", nuvem: "Nuvem", rede: "Rede" };
 
-export const PROTOCOLOS: Record<string, string> = { ssh: "SSH", rdp: "Área de trabalho remota", postgres: "PostgreSQL", mysql: "MySQL", kubernetes: "Kubernetes" };
+export const PROTOCOLOS: Record<string, string> = { ssh: "SSH", rdp: "Área de trabalho remota", postgres: "PostgreSQL", mysql: "MySQL", kubernetes: "Kubernetes", ad: "Active Directory" };
 const PORTAS_DO_BASTION: Record<string, number> = { ssh: 2232, rdp: 13389, postgres: 55432, mysql: 33306, kubernetes: 6443 };
 
 /** O comando para entrar pelo bastion. No SSH e no PostgreSQL a pessoa aprova a entrada na console; o MySQL e o RDP

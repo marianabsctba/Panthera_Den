@@ -19,7 +19,7 @@ from den_api.nucleo import auditar, da_organizacao, exige
 rotas = APIRouter()
 log = logging.getLogger("den_api")
 # Onde o Den troca a senha sozinho na volta. No resto, a console avisa para trocar à mão.
-ROTACIONAVEIS = ("ssh", "postgres", "mysql")
+ROTACIONAVEIS = ("ssh", "postgres", "mysql", "ad")
 
 
 class NovaRetirada(BaseModel):

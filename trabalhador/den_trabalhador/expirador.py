@@ -86,7 +86,7 @@ def vencer_retiradas(con):
           FROM alvo, recursos r WHERE x.id = alvo.id AND r.id = x.recurso_id
         RETURNING x.id, x.organizacao_id, x.recurso_id, x.vezes_revelada, r.nome, r.alvo_protocolo""").fetchall()
     for v in vencidas:
-        troca = v["alvo_protocolo"] in ("ssh", "postgres", "mysql") and v["vezes_revelada"] > 0
+        troca = v["alvo_protocolo"] in ("ssh", "postgres", "mysql", "ad") and v["vezes_revelada"] > 0
         if troca:
             con.execute("""INSERT INTO rotacoes (organizacao_id, recurso_id, motivo, pedida_por) VALUES (%s, %s, 'retirada', 'Den: prazo da retirada')
                            ON CONFLICT DO NOTHING""", (v["organizacao_id"], v["recurso_id"]))

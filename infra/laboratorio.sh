@@ -10,6 +10,7 @@
 #   RDP         127.0.0.1:23389  usuário ubuntu    área de trabalho Linux (xrdp)
 #   Kubernetes  127.0.0.1:16443  conta de serviço kube-system/den-admin (k3s)
 #   De fora     127.0.0.1:18080  Jira, ServiceNow, Splunk HEC, coletor JSON e webhook; syslog TCP na 11514
+#   AD          127.0.0.1:10636  LDAPS do controlador de domínio LAB.DEN.TEST (Samba AD): conta den-gerenciada
 #   EPM         contêiner den-lab-estacao, Debian com sudo e o agente do Den (ainda sem registro):
 #               ana e carla no grupo sudo, beto sem sudo. Registre com:
 #               docker exec den-lab-estacao den-agente instalar --den https://localhost:8443 --ca /etc/den-agente/den-ca.crt --chave ...
@@ -27,7 +28,7 @@ trap 'rm -f "$CHAVE_DO_BASTION"' EXIT
 bastion() { curl -fsSk -H @"$CHAVE_DO_BASTION" -H "Content-Type: application/json" "$@"; }
 
 if [ "${1:-}" = "--parar" ]; then
-  docker rm -f den-laboratorio den-lab-postgres den-lab-mysql den-lab-rdp den-lab-k3s den-lab-externos den-lab-estacao >/dev/null 2>&1 || true
+  docker rm -f den-laboratorio den-lab-postgres den-lab-mysql den-lab-rdp den-lab-k3s den-lab-externos den-lab-estacao den-lab-ad >/dev/null 2>&1 || true
   exit 0
 fi
 
@@ -142,6 +143,22 @@ docker run -d --name den-lab-estacao --restart unless-stopped --network host den
 docker cp "$(cd "$(dirname "$0")/.." && pwd)/api/den_api/agente/den_agente.py" den-lab-estacao:/usr/local/sbin/den-agente
 docker exec den-lab-estacao sh -c 'chmod 755 /usr/local/sbin/den-agente && ln -sf /usr/local/sbin/den-agente /usr/local/bin/den-elevar'
 docker cp den-borda:/data/caddy/pki/authorities/local/root.crt /tmp/den-ca.crt && docker cp /tmp/den-ca.crt den-lab-estacao:/etc/den-agente/den-ca.crt && rm -f /tmp/den-ca.crt
+
+# Um controlador de domínio (Samba AD, o mesmo LDAP e Kerberos do Active Directory), com contas para a troca de senha e
+# para a descoberta: uma administradora do domínio, uma por grupo dentro de grupo, uma de serviço com SPN, uma comum.
+# Ele precisa de --privileged para gravar as permissões estendidas do sysvol.
+senha_ad() { echo "Den!$(sorteio | cut -c1-12)#9a"; }
+SENHA_AD="$(senha_ad)"; ADMIN_AD="$(senha_ad)"; OUTRAS_AD="$(senha_ad)"
+docker build -q -t den-lab-ad "$(cd "$(dirname "$0")" && pwd)/laboratorio_ad" >/dev/null
+docker rm -f den-lab-ad >/dev/null 2>&1 || true
+docker run -d --name den-lab-ad --restart unless-stopped --privileged --hostname dc01 -p 127.0.0.1:10636:636 \
+  -e AD_ADMIN_SENHA="$ADMIN_AD" -e AD_CONTA_SENHA="$SENHA_AD" -e AD_OUTRAS_SENHA="$OUTRAS_AD" den-lab-ad >/dev/null
+cat >>"$DESTINO/laboratorio.txt" <<TXT
+
+Active Directory (Samba): 127.0.0.1   Porta: 10636 (LDAPS)   Domínio: lab.den.test   Conta: den-gerenciada
+Senha do AD: $SENHA_AD
+Senha das outras contas do AD (adm-joana, ana.ops, svc-backup, joao): $OUTRAS_AD
+TXT
 
 # A descoberta de contas no MySQL precisa ler mysql.user, e é a conta do Den que entra.
 docker exec den-lab-mysql mysql -uroot -p"$RAIZ_MY" -e "GRANT SELECT ON mysql.user TO 'den_dba'@'%'" >/dev/null 2>&1

@@ -20,7 +20,7 @@ import time
 import paramiko
 from psycopg.types.json import Jsonb
 
-from den_trabalhador import bastion, cofre, comum, troca, troca_banco
+from den_trabalhador import bastion, cofre, comum, troca, troca_ad, troca_banco
 
 INTERVALO = 10
 TENTATIVAS = 5
@@ -38,7 +38,7 @@ def agendar(con):
                     THEN 'prazo' ELSE 'apos_uso' END,
                'Den: rotação'
           FROM recursos r
-         WHERE r.alvo_autenticacao = 'senha' AND r.credencial_gravada_em IS NOT NULL AND r.alvo_protocolo IN ('ssh', 'postgres', 'mysql')
+         WHERE r.alvo_autenticacao = 'senha' AND r.credencial_gravada_em IS NOT NULL AND r.alvo_protocolo IN ('ssh', 'postgres', 'mysql', 'ad')
            AND NOT EXISTS (SELECT 1 FROM rotacoes x WHERE x.recurso_id = r.id AND x.estado = 'pendente')
            -- A senha que está com alguém, por retirada aprovada, não muda por baixo dela.
            AND NOT EXISTS (SELECT 1 FROM retiradas t WHERE t.recurso_id = r.id AND t.estado = 'em_uso')
@@ -63,12 +63,12 @@ def _auditar(con, item, acao, dados):
 
 def _explicar(erro):
     """O motivo da falha como a pessoa da console entende, com o que fazer."""
-    if isinstance(erro, paramiko.AuthenticationException) or troca_banco.senha_recusada(erro):
+    if isinstance(erro, paramiko.AuthenticationException) or troca_banco.senha_recusada(erro) or troca_ad.senha_recusada(erro):
         return "a senha do cofre não abre o servidor: grave a senha certa no cofre"
     if isinstance(erro, troca.ServidorDesconhecido):
         return "a chave do servidor mudou ou não é a que o bastion conhece: confira o servidor antes de trocar"
     if isinstance(erro, (TimeoutError, OSError, paramiko.SSHException, troca_banco.psycopg.OperationalError,
-                         troca_banco.pymysql.err.OperationalError)):
+                         troca_banco.pymysql.err.OperationalError)) or troca_ad.erro_de_rede(erro):
         return f"não foi possível falar com o servidor: {erro}"[:400]
     return str(erro)[:400]
 
@@ -91,6 +91,12 @@ def executar(item, cofre_, portao):
 
         def trocar(atual, nova):
             troca.trocar(*destino, atual, nova, conhecidas)
+    elif item["alvo_protocolo"] == "ad":
+        def abre(senha):
+            troca_ad.entrar(*destino, senha, item["alvo_conferir_certificado"])[0].unbind()
+
+        def trocar(atual, nova):
+            troca_ad.trocar(*destino, atual, nova, item["alvo_conferir_certificado"])
     else:
         def abre(senha):
             troca_banco.entrar(item["alvo_protocolo"], *destino, senha, item["alvo_banco"], item["alvo_conferir_certificado"])

@@ -109,7 +109,7 @@ def verificar(pergunta: Pergunta, request: Request):
 # ------------------------------------------------------------------ sessões do bastion
 
 def _alvos_da_organizacao(con):
-    return {f"den-{r['id']}": r["nome"] for r in con.execute("SELECT id, nome FROM recursos WHERE alvo_host IS NOT NULL").fetchall()}
+    return {f"den-{r['id']}": r["nome"] for r in con.execute("SELECT id, nome FROM recursos WHERE alvo_host IS NOT NULL AND alvo_protocolo <> 'ad'").fetchall()}
 
 
 def _sessoes_da_organizacao(request, sessao, so_ativas=False):
@@ -203,7 +203,7 @@ def meus_servidores(request: Request, sessao=Depends(exige(permissoes.VER_CATALO
                       d.nome AS direito, d.privilegiado, c.expira_em
                  FROM concessoes c JOIN direitos d ON d.id = c.direito_id JOIN recursos r ON r.id = d.recurso_id
                 WHERE c.identidade_id = %s AND c.revogada_em IS NULL AND (c.expira_em IS NULL OR c.expira_em > now())
-                  AND r.alvo_host IS NOT NULL
+                  AND r.alvo_host IS NOT NULL AND r.alvo_protocolo <> 'ad'
                 ORDER BY r.nome""", (sessao["identidade_id"],)).fetchall()
     return {"email": sessao["email"], "porta_ssh": PORTA_SSH, "portas": PORTAS, "servidores": servidores}
 
@@ -214,7 +214,7 @@ def _acesso_vigente(con, sessao, recurso_id):
         """SELECT r.nome, r.alvo_protocolo, r.alvo_usuario, CASE WHEN bool_or(c.expira_em IS NULL) THEN NULL ELSE max(c.expira_em) END AS expira_em
              FROM concessoes c JOIN direitos d ON d.id = c.direito_id JOIN recursos r ON r.id = d.recurso_id
             WHERE c.identidade_id = %s AND r.id = %s AND c.revogada_em IS NULL AND (c.expira_em IS NULL OR c.expira_em > now())
-              AND r.alvo_host IS NOT NULL
+              AND r.alvo_host IS NOT NULL AND r.alvo_protocolo <> 'ad'
             GROUP BY r.nome, r.alvo_protocolo, r.alvo_usuario""", (sessao["identidade_id"], recurso_id)).fetchone()
     if not acesso:
         raise HTTPException(status_code=404, detail="Você não tem acesso liberado a este recurso agora.")

@@ -19,7 +19,7 @@ log = logging.getLogger("den_api")
 
 DIAS_MAXIMOS_DO_AGENTE = 90
 # Onde o rotacionador sabe trocar a credencial.
-ROTACIONAVEIS = ("ssh", "postgres", "mysql")
+ROTACIONAVEIS = ("ssh", "postgres", "mysql", "ad")
 
 
 class NovaIdentidade(BaseModel):
@@ -196,7 +196,7 @@ def mudar_estado(identidade_id: UUID, dados: NovoEstado, request: Request, sessa
 # ------------------------------------------------------------------ recursos e direitos
 
 class NovoRecurso(BaseModel):
-    tipo: Literal["aplicacao", "servidor", "banco", "cluster", "segredo", "nuvem", "rede"]
+    tipo: Literal["aplicacao", "servidor", "banco", "cluster", "segredo", "diretorio", "nuvem", "rede"]
     nome: str = Field(min_length=1, max_length=200)
     # Servidor, banco ou cluster atrás do bastion: onde ele está e com que conta o bastion entra.
     alvo_host: str | None = Field(default=None, max_length=253, pattern=r"^[A-Za-z0-9.:_-]+$")
@@ -204,7 +204,7 @@ class NovoRecurso(BaseModel):
     alvo_usuario: str | None = Field(default=None, max_length=64, pattern=r"^[A-Za-z0-9._-]+$")
     # Servidor entra por SSH ou RDP; banco, por PostgreSQL ou MySQL; cluster, pela API do Kubernetes.
     # Sem escolher, servidor é SSH e cluster é Kubernetes.
-    alvo_protocolo: Literal["ssh", "rdp", "postgres", "mysql", "kubernetes"] | None = None
+    alvo_protocolo: Literal["ssh", "rdp", "postgres", "mysql", "kubernetes", "ad"] | None = None
     alvo_banco: str | None = Field(default=None, max_length=63, pattern=r"^[A-Za-z0-9_$-]+$")
     # O bastion confere o certificado TLS do banco, do RDP e do cluster. Desligar só para certificado próprio.
     alvo_conferir_certificado: bool = True
@@ -261,14 +261,16 @@ def criar_recurso(dados: NovoRecurso, request: Request, sessao=Depends(exige(per
         raise HTTPException(status_code=422, detail="Para usar o bastion, informe endereço, porta e usuário do servidor.")
     protocolo = None
     if all(alvo):
-        protocolo = dados.alvo_protocolo or {"servidor": "ssh", "cluster": "kubernetes"}.get(dados.tipo)
+        protocolo = dados.alvo_protocolo or {"servidor": "ssh", "cluster": "kubernetes", "diretorio": "ad"}.get(dados.tipo)
         if dados.tipo == "servidor" and protocolo not in ("ssh", "rdp"):
             raise HTTPException(status_code=422, detail="Servidor entra pelo bastion por SSH ou RDP.")
         if dados.tipo == "banco" and protocolo not in ("postgres", "mysql"):
             raise HTTPException(status_code=422, detail="Escolha se o banco é PostgreSQL ou MySQL.")
         if dados.tipo == "cluster" and protocolo != "kubernetes":
             raise HTTPException(status_code=422, detail="Cluster entra pelo bastion pela API do Kubernetes.")
-        if dados.tipo not in ("servidor", "banco", "cluster"):
+        if dados.tipo == "diretorio" and protocolo != "ad":
+            raise HTTPException(status_code=422, detail="Conta de diretório é do Active Directory.")
+        if dados.tipo not in ("servidor", "banco", "cluster", "diretorio"):
             raise HTTPException(status_code=422, detail="Só servidor, banco e cluster ficam atrás do bastion.")
         if protocolo != "ssh" and dados.alvo_autenticacao != "senha":
             raise HTTPException(status_code=422, detail="Só o SSH entra com a chave do bastion: aqui a credencial fica no cofre.")
@@ -323,7 +325,7 @@ def criar_direito(recurso_id: UUID, dados: NovoDireito, request: Request, sessao
         if recurso["alvo_host"] and not dados.exige_aprovacao:
             # Entrar no servidor, no banco ou no cluster pelo bastion passa sempre por outra pessoa: sem isto, quem
             # administra o catálogo criaria um direito sem aprovação e se daria o acesso sozinho.
-            raise HTTPException(status_code=422, detail="Acesso pelo bastion sempre passa por aprovação de outra pessoa.")
+            raise HTTPException(status_code=422, detail="Acesso a servidor, banco, cluster ou conta do AD sempre passa por aprovação de outra pessoa.")
         try:
             with con.transaction():
                 linha = con.execute(

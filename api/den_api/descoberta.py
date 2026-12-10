@@ -15,7 +15,7 @@ from den_api.nucleo import auditar, da_organizacao, exige
 
 rotas = APIRouter()
 
-TIPO_DO_PROTOCOLO = {"ssh": "servidor", "rdp": "servidor", "postgres": "banco", "mysql": "banco", "kubernetes": "cluster"}
+TIPO_DO_PROTOCOLO = {"ssh": "servidor", "rdp": "servidor", "postgres": "banco", "mysql": "banco", "kubernetes": "cluster", "ad": "diretorio"}
 
 
 class Ignorar(BaseModel):
@@ -40,7 +40,7 @@ def listar(request: Request, sessao=Depends(exige(permissoes.VER_AUDITORIA))):
                  FROM recursos r
                  LEFT JOIN LATERAL (SELECT estado, pedida_em, feita_em, encontradas, erro FROM varreduras x WHERE x.recurso_id = r.id
                                      ORDER BY x.pedida_em DESC LIMIT 1) v ON true
-                WHERE r.alvo_protocolo IN ('ssh', 'postgres', 'mysql', 'kubernetes') AND r.alvo_autenticacao = 'senha'
+                WHERE r.alvo_protocolo IN ('ssh', 'postgres', 'mysql', 'kubernetes', 'ad') AND r.alvo_autenticacao = 'senha'
                 ORDER BY r.nome""").fetchall()
     return {"contas": contas, "varreduras": varreduras}
 
@@ -52,8 +52,8 @@ def descobrir(recurso_id: UUID, request: Request, sessao=Depends(exige(permissoe
         recurso = con.execute("SELECT alvo_protocolo, alvo_autenticacao, credencial_gravada_em FROM recursos WHERE id = %s", (recurso_id,)).fetchone()
         if not recurso:
             raise HTTPException(status_code=404)
-        if recurso["alvo_protocolo"] not in ("ssh", "postgres", "mysql", "kubernetes") or recurso["alvo_autenticacao"] != "senha":
-            raise HTTPException(status_code=422, detail="O Den descobre contas em servidor Linux, banco e cluster com a credencial no cofre.")
+        if recurso["alvo_protocolo"] not in ("ssh", "postgres", "mysql", "kubernetes", "ad") or recurso["alvo_autenticacao"] != "senha":
+            raise HTTPException(status_code=422, detail="O Den descobre contas em servidor Linux, banco, cluster e domínio do AD com a credencial no cofre.")
         if not recurso["credencial_gravada_em"]:
             raise HTTPException(status_code=422, detail="Grave a credencial no cofre antes: o Den entra com ela para listar as contas.")
         try:
@@ -113,7 +113,7 @@ def gerenciar(conta_id: UUID, dados: Gerenciar, request: Request, sessao=Depends
             raise HTTPException(status_code=422, detail="Grupo e papel sem login não têm senha para guardar: revise quem está neles.")
         origem = con.execute("""SELECT tipo, alvo_host, alvo_porta, alvo_protocolo, alvo_banco, alvo_conferir_certificado
                                   FROM recursos WHERE id = %s""", (conta["recurso_id"],)).fetchone()
-        rotaciona = origem["alvo_protocolo"] in ("ssh", "postgres", "mysql")
+        rotaciona = origem["alvo_protocolo"] in ("ssh", "postgres", "mysql", "ad")
         try:
             with con.transaction():
                 recurso = con.execute(
