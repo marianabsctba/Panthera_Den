@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from den_api import acessos, governanca, permissoes
-from den_trabalhador import cofre, redes
+from den_trabalhador import cofre, redes, troca
 from den_api.nucleo import DIAS_DO_VINCULO, codigo_de_vinculo, resumo_do_vinculo, TAMANHO_DA_PAGINA, auditar, avisar_saida, da_organizacao, exige
 
 rotas = APIRouter()
@@ -216,6 +216,8 @@ class NovoRecurso(BaseModel):
     # "chave": o bastion entra com a chave própria. "senha": a senha vai para o cofre e o bastion a busca lá.
     # Banco, RDP e cluster são sempre pelo cofre (no cluster, o token da conta de serviço).
     alvo_autenticacao: Literal["chave", "senha"] = "chave"
+    # Com a credencial no cofre, no SSH ela pode ser a chave privada da própria conta, em vez da senha.
+    alvo_credencial: Literal["senha", "chave_ssh"] = "senha"
     # Senha no cofre é trocada sozinha: a cada tantos dias (nenhum para não trocar por prazo) e depois de cada uso.
     rotacao_dias: int | None = Field(default=30, ge=1, le=365)
     rotacionar_apos_uso: bool = True
@@ -227,7 +229,8 @@ class Rotacao(BaseModel):
 
 
 class Credencial(BaseModel):
-    senha: str = Field(min_length=1, max_length=4096)
+    # A senha, o token, ou a chave privada SSH (OpenSSH ou PEM) da conta.
+    senha: str = Field(min_length=1, max_length=16384)
     # Conta da AWS: a chave de acesso (AKIA...) do usuário do IAM; a "senha" é a chave secreta.
     chave_de_acesso: str | None = Field(default=None, pattern=r"^[A-Z0-9]{16,128}$")
 
@@ -244,7 +247,8 @@ def listar_recursos(request: Request, sessao=Depends(exige(permissoes.VER_CATALO
     with da_organizacao(request, sessao) as con:
         recursos = con.execute("""SELECT r.id, r.tipo, r.nome, r.criado_em, r.alvo_host, r.alvo_porta, r.alvo_usuario, r.alvo_autenticacao,
                                          r.alvo_protocolo, r.alvo_banco, r.alvo_conferir_certificado, r.alvo_porta_winrm, r.rotaciona,
-                                         r.alvo_nuvem_conta, r.alvo_nuvem_papel, r.credencial_gravada_em, r.credencial_trocada_em, r.rotacao_dias, r.rotacionar_apos_uso,
+                                         r.alvo_nuvem_conta, r.alvo_nuvem_papel, r.alvo_credencial, r.alvo_chave_publica,
+                                         r.credencial_gravada_em, r.credencial_trocada_em, r.rotacao_dias, r.rotacionar_apos_uso,
                                          u.estado AS ultima_troca, u.erro AS erro_da_ultima_troca, u.pedida_em AS ultima_troca_em
                                     FROM recursos r
                                     LEFT JOIN LATERAL (SELECT estado, erro, pedida_em FROM rotacoes x WHERE x.recurso_id = r.id
@@ -258,7 +262,8 @@ def listar_recursos(request: Request, sessao=Depends(exige(permissoes.VER_CATALO
     por_recurso = {}
     for d in direitos:
         por_recurso.setdefault(d["recurso_id"], []).append(d)
-    return [{**r, "direitos": por_recurso.get(r["id"], [])} for r in recursos]
+    return [{**r, "direitos": por_recurso.get(r["id"], []),
+             "impressao_da_chave": troca.impressao(r["alvo_chave_publica"]) if r["alvo_chave_publica"] else None} for r in recursos]
 
 
 @rotas.post("/api/recursos", status_code=201)
@@ -297,6 +302,8 @@ def criar_recurso(dados: NovoRecurso, request: Request, sessao=Depends(exige(per
                                                             "bastion. Peça a liberação a quem administra a plataforma, ou cadastre a senha do servidor no cofre.")
         if dados.alvo_porta_winrm and protocolo != "rdp":
             raise HTTPException(status_code=422, detail="A porta do WinRM é só de servidor Windows (RDP).")
+    if dados.alvo_credencial == "chave_ssh" and (protocolo != "ssh" or dados.alvo_autenticacao != "senha"):
+        raise HTTPException(status_code=422, detail="Chave da conta no cofre é para servidor SSH com a credencial no cofre.")
     if (dados.alvo_nuvem_conta or dados.alvo_nuvem_papel) and protocolo != "aws":
         raise HTTPException(status_code=422, detail="Conta e papel são só de conta da AWS.")
     if not all(alvo) and (dados.alvo_protocolo or dados.alvo_banco or dados.alvo_porta_winrm):
@@ -315,12 +322,13 @@ def criar_recurso(dados: NovoRecurso, request: Request, sessao=Depends(exige(per
                 linha = con.execute(
                     """INSERT INTO recursos (organizacao_id, tipo, nome, alvo_host, alvo_porta, alvo_usuario, alvo_autenticacao,
                                              alvo_protocolo, alvo_banco, alvo_conferir_certificado, rotacao_dias, rotacionar_apos_uso,
-                                             alvo_porta_winrm, alvo_nuvem_conta, alvo_nuvem_papel)
-                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id""",
+                                             alvo_porta_winrm, alvo_nuvem_conta, alvo_nuvem_papel, alvo_credencial)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id""",
                     (sessao["organizacao_id"], dados.tipo, dados.nome.strip(), *alvo, "senha" if segredo else dados.alvo_autenticacao,
                      protocolo, dados.alvo_banco if protocolo in ("postgres", "mysql") else None, dados.alvo_conferir_certificado,
                      dados.rotacao_dias if rotaciona else None, dados.rotacionar_apos_uso and rotaciona, winrm,
-                     dados.alvo_nuvem_conta if protocolo == "aws" else None, dados.alvo_nuvem_papel if protocolo == "aws" else None)).fetchone()
+                     dados.alvo_nuvem_conta if protocolo == "aws" else None, dados.alvo_nuvem_papel if protocolo == "aws" else None,
+                     dados.alvo_credencial)).fetchone()
                 if segredo:
                     # O segredo nasce com o direito de leitura, que as máquinas pedem como qualquer acesso.
                     con.execute("""INSERT INTO direitos (organizacao_id, recurso_id, nome, privilegiado, exige_aprovacao)
@@ -367,7 +375,8 @@ def gravar_credencial(recurso_id: UUID, dados: Credencial, request: Request, ses
     if not request.app.state.cofre:
         raise HTTPException(status_code=503, detail="O cofre não está configurado nesta instalação.")
     with da_organizacao(request, sessao) as con:
-        recurso = con.execute("SELECT tipo, alvo_autenticacao, alvo_protocolo FROM recursos WHERE id = %s FOR UPDATE", (recurso_id,)).fetchone()
+        recurso = con.execute("SELECT tipo, alvo_autenticacao, alvo_protocolo, alvo_credencial FROM recursos WHERE id = %s FOR UPDATE",
+                              (recurso_id,)).fetchone()
         if not recurso:
             raise HTTPException(status_code=404)
         if recurso["alvo_autenticacao"] != "senha":
@@ -376,6 +385,13 @@ def gravar_credencial(recurso_id: UUID, dados: Credencial, request: Request, ses
         if aws != bool(dados.chave_de_acesso):
             raise HTTPException(status_code=422, detail="Conta da AWS grava a chave de acesso (AKIA...) e a chave secreta." if aws
                                 else "Chave de acesso é só de conta da AWS.")
+        publica = None
+        if recurso["alvo_credencial"] == "chave_ssh":
+            try:
+                publica = troca.chave_publica(dados.senha)
+            except ValueError as erro:
+                raise HTTPException(status_code=422, detail=f"Chave recusada: {erro}.") from None
+            dados.senha = dados.senha.strip() + "\n"
         try:
             # Segredo de aplicação vai para a pasta dele, onde só a leitura de segredos alcança.
             pasta = cofre.PASTA_DE_APLICACOES if recurso["tipo"] == "segredo" else ""
@@ -384,8 +400,14 @@ def gravar_credencial(recurso_id: UUID, dados: Credencial, request: Request, ses
         except Exception:
             log.exception("falha ao gravar no cofre")
             raise HTTPException(status_code=503, detail="O cofre não respondeu. A senha não foi gravada.") from None
-        con.execute("UPDATE recursos SET credencial_gravada_em = now() WHERE id = %s", (recurso_id,))
-        auditar(con, request, sessao, "credencial.gravada", "recurso", recurso_id)
+        con.execute("UPDATE recursos SET credencial_gravada_em = now(), alvo_chave_publica = %s WHERE id = %s", (publica, recurso_id))
+        auditar(con, request, sessao, "credencial.gravada", "recurso", recurso_id, {"impressao": troca.impressao(publica)} if publica else None)
+    if publica and request.app.state.bastion:
+        # O bastion guarda a parte pública da chave que leu do cofre: com a chave nova, ele lê de novo.
+        try:
+            request.app.state.bastion.renovar_chave(str(sessao["organizacao_id"]), str(recurso_id))
+        except Exception:
+            log.exception("o bastion não leu a chave nova")
 
 
 @rotas.delete("/api/recursos/{recurso_id}/credencial", status_code=204)

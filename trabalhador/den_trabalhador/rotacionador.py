@@ -118,8 +118,13 @@ def executar(item, cofre_, portao):
             with troca.entrar(*destino, senha, conhecidas):
                 pass
 
-        def trocar(atual, nova):
-            troca.trocar(*destino, atual, nova, conhecidas)
+        if troca.e_chave(guardado["senha"]):
+            # Chave da própria conta: a nova entra no authorized_keys e a antiga sai.
+            def trocar(atual, nova):
+                troca.trocar_chave(*destino, atual, nova, conhecidas, f"panthera-den {item['nome']}"[:200].replace("'", ""))
+        else:
+            def trocar(atual, nova):
+                troca.trocar(*destino, atual, nova, conhecidas)
     elif item["alvo_protocolo"] == "rdp":
         maquina = (item["alvo_host"], item["alvo_porta_winrm"], item["alvo_usuario"])
 
@@ -149,7 +154,7 @@ def executar(item, cofre_, portao):
             cofre_.guardar(org, recurso, atual)
         except Exception:
             cofre_.guardar(org, recurso, atual)
-    nova = troca.nova_senha()
+    nova = troca.nova_chave() if troca.e_chave(atual) else troca.nova_senha()
     cofre_.guardar(org, recurso, atual, senha_em_troca=nova)
     try:
         trocar(atual, nova)
@@ -159,7 +164,17 @@ def executar(item, cofre_, portao):
         cofre_.guardar(org, recurso, atual, senha_em_troca=nova)
         return _explicar(erro)
     cofre_.guardar(org, recurso, nova)
+    if troca.e_chave(nova):
+        _chave_no_bastion(portao, org, recurso)
     return None
+
+
+def _chave_no_bastion(portao, org, recurso):
+    """O bastion guarda a parte pública da chave que leu do cofre: depois da troca, ele lê de novo."""
+    try:
+        portao.renovar_chave(org, recurso)
+    except Exception:
+        log.exception("o bastion não leu a chave nova de %s: vai ler na próxima entrega do acesso", recurso)
 
 
 def uma_volta(banco, cofre_, portao):
@@ -169,7 +184,7 @@ def uma_volta(banco, cofre_, portao):
     while True:
         with banco.connection() as con, con.transaction():
             item = con.execute("""SELECT x.id, x.organizacao_id, x.recurso_id, x.motivo, x.tentativas, r.alvo_host, r.alvo_porta, r.alvo_usuario,
-                                         r.alvo_protocolo, r.alvo_banco, r.alvo_conferir_certificado, r.alvo_porta_winrm, r.nome
+                                         r.alvo_protocolo, r.alvo_banco, r.alvo_conferir_certificado, r.alvo_porta_winrm, r.nome, r.alvo_credencial
                                     FROM rotacoes x JOIN recursos r ON r.id = x.recurso_id
                                    WHERE x.estado = 'pendente' AND x.proxima_em <= now()
                                      AND NOT EXISTS (SELECT 1 FROM retiradas t WHERE t.recurso_id = x.recurso_id AND t.estado = 'em_uso')
@@ -180,6 +195,9 @@ def uma_volta(banco, cofre_, portao):
             if falha is None:
                 con.execute("UPDATE rotacoes SET estado = 'feita', feita_em = now(), tentativas = tentativas + 1, erro = NULL WHERE id = %s", (item["id"],))
                 con.execute("UPDATE recursos SET credencial_trocada_em = now() WHERE id = %s", (item["recurso_id"],))
+                if item["alvo_credencial"] == "chave_ssh":
+                    guardada = cofre_.ler(str(item["organizacao_id"]), str(item["recurso_id"]))["senha"]
+                    con.execute("UPDATE recursos SET alvo_chave_publica = %s WHERE id = %s", (troca.chave_publica(guardada), item["recurso_id"]))
                 _auditar(con, item, "credencial.trocada", {"motivo": item["motivo"], "servidor": item["nome"]})
                 feitas += 1
             else:

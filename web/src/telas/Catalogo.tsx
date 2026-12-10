@@ -1,4 +1,4 @@
-import { Alert, Badge, Button, Code, Drawer, Group, Modal, NumberInput, PasswordInput, SegmentedControl, Select, Stack, Switch, Table, Text, TextInput } from "@mantine/core";
+import { Alert, Badge, Button, Code, Drawer, Group, Modal, NumberInput, PasswordInput, SegmentedControl, Select, Stack, Switch, Table, Text, TextInput, Textarea } from "@mantine/core";
 import { useState } from "react";
 
 import { detalhe, enviar, pedir, useDados, useEu, usePode } from "../api";
@@ -7,7 +7,7 @@ import { PROTOCOLOS, TIPOS_DE_RECURSO, comandoDeEntrada } from "../formato";
 
 export interface Direito { id: string; recurso_id: string; nome: string; privilegiado: boolean; exige_aprovacao: boolean; horas_maximas: number | null; vigentes: number }
 export interface Recurso { id: string; tipo: string; nome: string; criado_em: string; alvo_host: string | null; alvo_porta: number | null; alvo_usuario: string | null; alvo_autenticacao: string;
-  alvo_protocolo: string | null; alvo_banco: string | null; alvo_porta_winrm: number | null; alvo_nuvem_conta: string | null; alvo_nuvem_papel: string | null; rotaciona: boolean; credencial_gravada_em: string | null;
+  alvo_protocolo: string | null; alvo_banco: string | null; alvo_porta_winrm: number | null; alvo_nuvem_conta: string | null; alvo_nuvem_papel: string | null; alvo_credencial: string; impressao_da_chave: string | null; rotaciona: boolean; credencial_gravada_em: string | null;
   credencial_trocada_em: string | null; rotacao_dias: number | null; rotacionar_apos_uso: boolean; ultima_troca: string | null; erro_da_ultima_troca: string | null;
   direitos: Direito[] }
 
@@ -57,6 +57,7 @@ function NovoRecurso({ aberto, aoFechar, aoCriar }: { aberto: boolean; aoFechar:
     setErro(null);
     const alvo = comBastion
       ? { alvo_host: host.trim(), alvo_porta: Number(porta), alvo_usuario: usuario.trim(), alvo_autenticacao: pelaChave ? "chave" : "senha",
+          alvo_credencial: protocolo === "ssh" && autenticacao === "chave_ssh" ? "chave_ssh" : "senha",
           alvo_protocolo: protocolo, alvo_banco: tipo === "banco" && nomeDoBanco.trim() ? nomeDoBanco.trim() : null,
           alvo_conferir_certificado: protocolo === "ssh" || conferir, rotacao_dias: Number(diasDeRotacao) || null,
           alvo_porta_winrm: comWinrm ? Number(winrm) : null } : {};
@@ -117,10 +118,12 @@ function NovoRecurso({ aberto, aoFechar, aoCriar }: { aberto: boolean; aoFechar:
               <Stack gap={4}>
                 <Text size="sm" fw={500}>Como o bastion entra</Text>
                 <SegmentedControl value={autenticacao} onChange={setAutenticacao}
-                  data={[{ value: "chave", label: "Chave do bastion" }, { value: "senha", label: "Senha no cofre" }]} />
-                <Text size="xs" c="dimmed">{autenticacao === "chave"
-                  ? "O servidor aceita a chave pública do bastion. Nenhuma senha circula."
-                  : "A senha fica no cofre e o bastion a busca na hora de entrar. Ninguém a vê de volta, e o Den a troca sozinho."}</Text>
+                  data={[{ value: "chave", label: "Chave do bastion" }, { value: "senha", label: "Senha no cofre" }, { value: "chave_ssh", label: "Chave da conta no cofre" }]} />
+                <Text size="xs" c="dimmed">{{
+                  chave: "O servidor aceita a chave pública do bastion. Nenhuma senha circula.",
+                  senha: "A senha fica no cofre e o bastion a busca na hora de entrar. Ninguém a vê de volta, e o Den a troca sozinho.",
+                  chave_ssh: "A chave privada da conta fica no cofre e o bastion entra com ela. O Den troca a chave no authorized_keys da conta (põe a nova, confere, tira a antiga) por prazo e depois de cada uso.",
+                }[autenticacao]}</Text>
               </Stack>
             )}
             {bastion && !diretorio && protocolo !== "ssh" && <Text size="xs" c="dimmed">{credencial[protocolo] ?? credencial.postgres}</Text>}
@@ -208,7 +211,7 @@ function SenhaDoServidor({ recurso, gerir, aoGravar, aoMudar }: { recurso: Recur
     return (
       <Group gap="xs" mb="xs">
         <Text size="xs" c="orange.4">◆ A senha ainda não foi gravada no cofre: ninguém entra até ela existir.</Text>
-        {gerir && <Button size="xs" variant="subtle" onClick={aoGravar}>Gravar senha</Button>}
+        {gerir && <Button size="xs" variant="subtle" onClick={aoGravar}>{recurso.alvo_credencial === "chave_ssh" ? "Gravar chave" : "Gravar senha"}</Button>}
       </Group>
     );
   }
@@ -216,10 +219,11 @@ function SenhaDoServidor({ recurso, gerir, aoGravar, aoMudar }: { recurso: Recur
     <Stack gap={4} mb="xs">
       <Group gap="xs">
         <Text size="xs" c="dimmed">
-          {recurso.alvo_protocolo === "kubernetes" ? "Token" : recurso.alvo_protocolo === "aws" ? "Chave" : "Senha"} no cofre, {recurso.credencial_trocada_em ? "trocada" : "gravada"} em <Data valor={ultima} />.{" "}
+          {recurso.alvo_protocolo === "kubernetes" ? "Token" : recurso.alvo_protocolo === "aws" ? "Chave" : recurso.alvo_credencial === "chave_ssh" ? "Chave SSH" : "Senha"} no cofre, {recurso.credencial_trocada_em ? "trocada" : "gravada"} em <Data valor={ultima} />.{" "}
           {!rotaciona ? "Troca manual: troque no destino e grave a nova aqui."
             : <>{recurso.rotacao_dias ? `Troca a cada ${recurso.rotacao_dias} dias` : "Sem troca por prazo"}{recurso.rotacionar_apos_uso ? " e depois de cada uso." : "."}</>}
         </Text>
+        {recurso.impressao_da_chave && <Text size="xs" c="dimmed" className="mono">{recurso.impressao_da_chave}</Text>}
         {recurso.ultima_troca === "falhou" && <Text size="xs" c="red.4">◆ A última troca falhou: {recurso.erro_da_ultima_troca}</Text>}
         {recurso.ultima_troca === "pendente" && <Text size="xs" c="yellow.4">● Troca na fila</Text>}
       </Group>
@@ -227,7 +231,7 @@ function SenhaDoServidor({ recurso, gerir, aoGravar, aoMudar }: { recurso: Recur
         {gerir && rotaciona && <Button size="compact-xs" variant="subtle" onClick={trocarAgora}>Trocar agora</Button>}
         {gerir && rotaciona && <Button size="compact-xs" variant="subtle" color="gray" onClick={() => setRegra(true)}>Regra de troca</Button>}
         <Button size="compact-xs" variant="subtle" color="gray" onClick={() => setHistorico(true)}>Histórico</Button>
-        {gerir && <Button size="compact-xs" variant="subtle" color="gray" onClick={aoGravar}>Gravar outra senha</Button>}
+        {gerir && <Button size="compact-xs" variant="subtle" color="gray" onClick={aoGravar}>{recurso.alvo_credencial === "chave_ssh" ? "Gravar outra chave" : "Gravar outra senha"}</Button>}
       </Group>
       {aviso && <Text size="xs" c="dimmed">{aviso}</Text>}
       <Modal opened={regra} onClose={() => setRegra(false)} title={`Troca da senha de ${recurso.nome}`}>
@@ -261,6 +265,7 @@ function SenhaNoCofre({ recurso, aoFechar, aoGravar }: { recurso: Recurso | null
   const [chave, setChave] = useState("");
   const [erro, setErro] = useState<string | null>(null);
   const aws = recurso?.alvo_protocolo === "aws";
+  const chaveSsh = recurso?.alvo_credencial === "chave_ssh";
   const fechar = () => { setSenha(""); setChave(""); setErro(null); aoFechar(); };
   const gravar = async () => {
     setErro(null);
@@ -279,7 +284,11 @@ function SenhaNoCofre({ recurso, aoFechar, aoGravar }: { recurso: Recurso | null
         <Text size="sm">{aws ? "A chave vai para o cofre. Quem tiver o acesso aprovado recebe só credenciais temporárias do papel."
           : "A senha vai para o cofre. Quem tiver o acesso aprovado entra pelo bastion sem conhecê-la."}</Text>
         {aws && <TextInput label="Chave de acesso" placeholder="AKIA..." value={chave} onChange={(e) => setChave(e.currentTarget.value)} autoComplete="off" required />}
-        <PasswordInput label={{ banco: "Senha do banco", cluster: "Token da conta de serviço", nuvem: "Chave secreta" }[recurso?.tipo ?? ""] ?? "Senha do servidor"} value={senha} onChange={(e) => setSenha(e.currentTarget.value)} autoComplete="new-password" required />
+        {chaveSsh
+          ? <Textarea label="Chave privada da conta" description="OpenSSH ou PEM, sem frase: o cofre já a protege" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
+              autosize minRows={6} maxRows={12} value={senha} onChange={(e) => setSenha(e.currentTarget.value)} autoComplete="off" spellCheck={false}
+              styles={{ input: { fontFamily: "monospace", fontSize: 12 } }} required />
+          : <PasswordInput label={{ banco: "Senha do banco", cluster: "Token da conta de serviço", nuvem: "Chave secreta" }[recurso?.tipo ?? ""] ?? "Senha do servidor"} value={senha} onChange={(e) => setSenha(e.currentTarget.value)} autoComplete="new-password" required />}
         {erro && <Alert color="red" variant="light" p="xs"><Text size="sm">{erro}</Text></Alert>}
         <Group justify="flex-end">
           <Button variant="subtle" color="gray" onClick={fechar}>Cancelar</Button>

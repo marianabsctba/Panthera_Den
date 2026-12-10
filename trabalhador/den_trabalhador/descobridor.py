@@ -53,16 +53,26 @@ def contas_linux(recurso, senha, portao):
     with troca.entrar(recurso["alvo_host"], recurso["alvo_porta"], recurso["alvo_usuario"], senha, conhecidas) as cliente:
         passwd = _rodar(cliente, "cat /etc/passwd")
         grupos = _rodar(cliente, "cat /etc/group")
-        # Só o que a conta do Den consegue ler: o próprio arquivo de chaves, e o dos outros se estiver aberto.
-        chaves = _rodar(cliente, "while IFS=: read u x i g n h s; do f=\"$h/.ssh/authorized_keys\"; "
-                                 "[ -r \"$f\" ] && echo \"$u $(grep -cvE '^[[:space:]]*(#|$)' \"$f\")\"; done < /etc/passwd; true")
+        # Só o que a conta do Den consegue ler: o próprio arquivo de chaves, e o dos outros se estiver aberto (ou pelo
+        # sudo sem senha, quando a conta tem). Chave pública não é segredo.
+        chaves = _rodar(cliente, "s=; sudo -n true 2>/dev/null && s=1; "
+                                 "while IFS=: read u x i g n h r; do for f in \"$h/.ssh/authorized_keys\" \"$h/.ssh/authorized_keys2\"; do "
+                                 "if [ -r \"$f\" ]; then c=\"$(cat \"$f\")\"; "
+                                 "elif [ -n \"$s\" ]; then c=\"$(sudo -n cat \"$f\" 2>/dev/null)\" || continue; else continue; fi; "
+                                 "printf '%s\\n' \"$c\" | sed \"s|^|$u\t|\"; done; done < /etc/passwd; true")
     membros = {}
     for linha in grupos.splitlines():
         partes = linha.split(":")
         if len(partes) >= 4:
             membros[partes[0]] = {m for m in partes[3].split(",") if m}
     gid_por_nome = {l.split(":")[0]: l.split(":")[2] for l in grupos.splitlines() if l.count(":") >= 3}
-    chaves_por_conta = {l.split()[0]: int(l.split()[1]) for l in chaves.splitlines() if len(l.split()) == 2 and l.split()[1].isdigit()}
+    chaves_por_conta = {}
+    for linha in chaves.splitlines():
+        conta, _, chave = linha.partition("\t")
+        lida = _chave_autorizada(chave)
+        if lida:
+            chaves_por_conta.setdefault(conta, []).append(lida)
+    do_den = recurso.get("chaves_do_den", {})
     contas = []
     for linha in passwd.splitlines():
         partes = linha.split(":")
@@ -84,9 +94,43 @@ def contas_linux(recurso, senha, portao):
             continue
         detalhes = {"uid": uid, "shell": shell, "entra": entra}
         if nome in chaves_por_conta:
-            detalhes["chaves_autorizadas"] = chaves_por_conta[nome]
+            lista = [{**c, "conhecida": do_den.get(c["corpo"])} for c in chaves_por_conta[nome]]
+            desconhecidas = sum(1 for c in lista if not c["conhecida"])
+            detalhes["chaves_autorizadas"] = len(lista)
+            detalhes["chaves"] = [{k: v for k, v in c.items() if k != "corpo"} for c in lista]
+            detalhes["chaves_desconhecidas"] = desconhecidas
+            if desconhecidas and motivos:
+                motivos.append(f"{desconhecidas} chave{'s' if desconhecidas > 1 else ''} SSH que o Den não conhece")
         contas.append({"nome": nome, "login": nome, "tipo": "usuario", "privilegiada": bool(motivos), "motivos": motivos, "detalhes": detalhes})
     return contas
+
+
+def _chave_autorizada(linha):
+    """Uma linha do authorized_keys: tipo, corpo, impressão e comentário. Opções no começo (from=, command=) ficam de fora."""
+    partes = linha.strip().split()
+    if not partes or partes[0].startswith("#"):
+        return None
+    for i, parte in enumerate(partes[:-1]):
+        if parte.startswith(("ssh-", "ecdsa-", "sk-")):
+            try:
+                impressao = troca.impressao(f"{parte} {partes[i + 1]}")
+            except ValueError:
+                return None
+            return {"tipo": parte, "corpo": partes[i + 1], "impressao": impressao, "comentario": " ".join(partes[i + 2:])[:200],
+                    "com_opcoes": i > 0}
+    return None
+
+
+def chaves_do_den(con, organizacao_id, portao):
+    """As chaves que o Den conhece: as do bastion e as das contas no cofre da organização. Corpo da chave pública -> de onde."""
+    conhecidas = {}
+    for k in portao._pedir("GET", "/ssh/own-keys").json():
+        if not k["label"].startswith("den-"):
+            conhecidas[k["public_key"].split()[1]] = "bastion"
+    for r in con.execute("SELECT nome, alvo_chave_publica FROM recursos WHERE organizacao_id = %s AND alvo_chave_publica IS NOT NULL",
+                         (organizacao_id,)).fetchall():
+        conhecidas[r["alvo_chave_publica"].split()[1]] = f"cofre: {r['nome']}"
+    return conhecidas
 
 
 def contas_postgres(recurso, senha):
@@ -260,6 +304,8 @@ def uma_volta(banco, cofre_, portao):
                 return agendadas, feitas
             recurso = {**item, "id": item["recurso_id"]}
             try:
+                if item["alvo_protocolo"] == "ssh":
+                    recurso["chaves_do_den"] = chaves_do_den(con, item["organizacao_id"], portao)
                 contas = contas_do_destino(recurso, cofre_, portao)
             except Exception as erro:
                 motivo = explicar(erro)

@@ -7,6 +7,7 @@ corta o acesso quando ela chega. Tudo é procurado pelo nome, então repetir a e
 
 import base64
 import json
+import secrets
 from datetime import datetime
 from urllib.parse import urlsplit
 
@@ -56,9 +57,44 @@ class Bastion:
         self._pedir("POST", f"/users/{pessoa['id']}/credentials/sso", json={"email": email, "provider": PROVEDOR})
         return pessoa["id"]
 
+    def _chave_do_recurso(self, organizacao_id, recurso_id):
+        rotulo = f"den-{recurso_id}"
+        return [k for k in self._pedir("GET", "/ssh/own-keys").json() if k["label"] == rotulo or k["label"].startswith(rotulo + ":")]
+
+    def _importar_chave(self, organizacao_id, recurso_id):
+        """A chave privada da conta, que fica no cofre: o bastion recebe a referência e a lê de lá."""
+        return self._pedir("POST", "/ssh/own-keys/reference", json={
+            "label": f"den-{recurso_id}:{secrets.token_hex(4)}", "reference": cofre.referencia(organizacao_id, recurso_id), "is_default": False,
+        }).json()["id"]
+
+    def renovar_chave(self, organizacao_id, recurso_id):
+        """Depois que a chave do cofre muda: importa de novo, passa o alvo para ela e tira as antigas."""
+        antigas = self._chave_do_recurso(organizacao_id, recurso_id)
+        try:
+            nova = self._importar_chave(organizacao_id, recurso_id)
+        except RuntimeError as erro:
+            # A mesma chave já está importada: o cofre não mudou desde a última leitura.
+            if " 409 " not in str(erro) or not antigas:
+                raise
+            return antigas[0]["id"]
+        alvo = self._achar("/targets", f"den-{recurso_id}")
+        if alvo:
+            dados = self._pedir("GET", f"/targets/{alvo['id']}").json()
+            dados["options"]["auth"] = {"kind": "PublicKey", "key_id": nova}
+            self._pedir("PUT", f"/targets/{alvo['id']}", json={k: dados.get(k) for k in (
+                "name", "description", "options", "ticket_requests_disabled", "ticket_require_approval", "require_approval")})
+        for k in antigas:
+            self._pedir("DELETE", f"/ssh/own-keys/{k['id']}", aceitos=(200, 204, 404))
+        return nova
+
     def garantir_alvo(self, recurso):
         # Por chave, o bastion usa a chave própria. Por senha, ele a busca no cofre na hora de entrar: aqui vai só a referência.
-        if recurso.get("autenticacao") == "senha":
+        # Com a chave da própria conta no cofre, o bastion entra com ela.
+        if recurso.get("credencial") == "chave_ssh":
+            existentes = self._chave_do_recurso(recurso["organizacao_id"], recurso["id"])
+            chave = existentes[0]["id"] if existentes else self._importar_chave(recurso["organizacao_id"], recurso["id"])
+            autenticacao = {"kind": "PublicKey", "key_id": chave}
+        elif recurso.get("autenticacao") == "senha":
             autenticacao = {"kind": "Password", "password": cofre.referencia(recurso["organizacao_id"], recurso["id"])}
         else:
             autenticacao = {"kind": "PublicKey"}

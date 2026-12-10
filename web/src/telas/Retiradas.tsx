@@ -33,7 +33,7 @@ function Senha({ revelada, aoFechar }: { revelada: Revelada | null; aoFechar: ()
     if (revelada && restam <= 0) aoFechar();
   }, [restam, revelada, aoFechar]);
   return (
-    <Modal opened={!!revelada} onClose={aoFechar} title="Senha retirada" closeOnClickOutside={false}>
+    <Modal opened={!!revelada} onClose={aoFechar} title={revelada?.senha.startsWith("-----BEGIN ") ? "Chave retirada" : "Senha retirada"} closeOnClickOutside={false}>
       {revelada && (
         <Stack>
           <Text size="sm">Conta <b className="mono">{revelada.usuario}</b> em <span className="mono">{revelada.endereco}</span>. A retirada vale por mais {falta(revelada.vence_em)}; quando voltar, o Den troca a senha.</Text>
@@ -44,7 +44,7 @@ function Senha({ revelada, aoFechar }: { revelada: Revelada | null; aoFechar: ()
             </Group>
           )}
           <Group gap="xs" wrap="nowrap">
-            <Code className="mono" style={{ flex: 1, padding: "8px 10px", fontSize: 14, wordBreak: "break-all" }}>{revelada.senha}</Code>
+            <Code className="mono" style={{ flex: 1, padding: "8px 10px", fontSize: 14, wordBreak: "break-all", whiteSpace: "pre-wrap" }}>{revelada.senha}</Code>
             <CopyButton value={revelada.senha}>{({ copied, copy }) => <Button variant={copied ? "default" : "filled"} onClick={copy}>{copied ? "Copiado" : "Copiar"}</Button>}</CopyButton>
           </Group>
           <Text size="xs" c="dimmed">Some da tela em {restam} s.</Text>
