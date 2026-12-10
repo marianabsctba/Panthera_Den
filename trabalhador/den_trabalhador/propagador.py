@@ -8,6 +8,7 @@ Falhou, tenta de novo com espera crescente até 5 minutos, sem segurar a fila da
 O motor recebe em lote; o bastion e o provedor, um por um, porque cada chamada é uma mudança separada lá.
 """
 
+import base64
 import logging
 import os
 import signal
@@ -56,6 +57,15 @@ def _entregar_ao_motor(motor, itens):
                  retirar=[_tupla(i) for i in itens if i["tipo"] == "autorizacao.retirar"])
 
 
+def _login_basic(destinos, organizacao_id, alvo):
+    if not destinos.cofre:
+        raise RuntimeError("cofre não configurado")
+    guardado = destinos.cofre.ler(str(organizacao_id), alvo["id"])
+    if not guardado or not guardado.get("senha"):
+        raise RuntimeError("a senha da aplicação não está no cofre")
+    return "Basic " + base64.b64encode(f"{alvo['usuario']}:{guardado['senha']}".encode()).decode()
+
+
 def _entregar_um(destinos, item):
     d, tipo = item["dados"], item["tipo"]
     if tipo.startswith("autorizacao."):
@@ -68,7 +78,10 @@ def _entregar_um(destinos, item):
             alvo = d["recurso"]
             if alvo.get("autenticacao") != "senha" and (alvo.get("protocolo") or "ssh") == "ssh" and not redes.liberado(alvo["host"], item.get("redes")):
                 raise PermissionError(f"{alvo['host']} não está numa rede que a plataforma liberou para esta organização entrar pela chave do bastion")
-            destinos.bastion.conceder(d["email"], d["recurso"], d["direito"], d["expira_em"])
+            if alvo.get("protocolo") == "web":
+                # O login da aplicação vem do cofre agora, e não fica guardado na saída.
+                alvo = {**alvo, "cabecalho": _login_basic(destinos, item["organizacao_id"], alvo)}
+            destinos.bastion.conceder(d["email"], alvo, d["direito"], d["expira_em"])
         else:
             destinos.bastion.retirar(d["email"], d["recurso"]["id"], d["direito"]["id"])
     elif tipo == "nuvem.retirar":

@@ -101,13 +101,20 @@ class Bastion:
         comum = {"host": recurso["host"], "port": recurso["porta"], "username": recurso["usuario"], "auth": autenticacao}
         protocolo = recurso.get("protocolo") or "ssh"
         conferir = recurso.get("conferir_certificado", True)
-        if protocolo == "ssh":
+        if protocolo in ("ssh", "ios"):
+            # Equipamento de rede também é SSH: a sessão no console dele fica gravada como a de um servidor.
             opcoes = {"kind": "Ssh", **comum, "allow_insecure_algos": False}
         elif protocolo == "rdp":
             # Área de trabalho remota: o bastion entra com a senha do cofre, já logado. Servidor RDP costuma ter
             # certificado próprio; a conferência segue o cadastro.
             opcoes = {"kind": "Rdp", **comum, "verify_tls": conferir, "compression": "remotefx", "tls_security": "Tls12",
                       "interactive_logon": False}
+        elif protocolo == "web":
+            # Aplicação web: o bastion mostra a aplicação a quem tem o papel e entra nela com o login (Basic) que o Den
+            # põe aqui. A versão do bastion não resolve referência ao cofre em cabeçalho: o valor vem do cofre na entrega
+            # do acesso e sai quando ninguém mais tem o acesso.
+            opcoes = {"kind": "Http", "url": recurso["url"], "headers": {"Authorization": recurso["cabecalho"]} if recurso.get("cabecalho") else {},
+                      "tls": {"mode": "Required" if recurso["url"].startswith("https://") else "Disabled", "verify": conferir}}
         elif protocolo == "kubernetes":
             # O cluster: o bastion fala com a API dele usando o token da conta de serviço, guardado no cofre.
             opcoes = {"kind": "Kubernetes", "cluster_url": f"https://{recurso['host']}:{recurso['porta']}",
@@ -169,6 +176,32 @@ class Bastion:
             for sessao in self.sessoes(email, so_ativas=True):
                 if any(t.get("target_id") == alvo["id"] for t in sessao.get("target_sessions", [])):
                     self._pedir("POST", f"/sessions/{sessao['id']}/close", aceitos=(200, 201, 404))
+        if alvo:
+            self._esquecer_login_sem_uso(alvo["id"])
+
+    def trocar_login_web(self, recurso_id, cabecalho):
+        """Senha nova da aplicação web: vale já para quem está com o acesso (sem ninguém, nada fica no bastion)."""
+        alvo = self._achar("/targets", f"den-{recurso_id}")
+        if not alvo:
+            return
+        dados = self._pedir("GET", f"/targets/{alvo['id']}").json()
+        if dados["options"].get("kind") != "Http" or not dados["options"].get("headers"):
+            return
+        dados["options"]["headers"] = {"Authorization": cabecalho}
+        self._pedir("PUT", f"/targets/{alvo['id']}", json={k: dados.get(k) for k in (
+            "name", "description", "options", "ticket_requests_disabled", "ticket_require_approval", "require_approval")})
+
+    def _esquecer_login_sem_uso(self, alvo_id):
+        """Aplicação web sem ninguém com acesso: o login dela sai da configuração do bastion."""
+        dados = self._pedir("GET", f"/targets/{alvo_id}").json()
+        if dados["options"].get("kind") != "Http" or not dados["options"].get("headers"):
+            return
+        for papel in self._pedir("GET", f"/targets/{alvo_id}/roles").json():
+            if self._pedir("GET", f"/role/{papel['id']}/users").json():
+                return
+        dados["options"]["headers"] = {}
+        self._pedir("PUT", f"/targets/{alvo_id}", json={k: dados.get(k) for k in (
+            "name", "description", "options", "ticket_requests_disabled", "ticket_require_approval", "require_approval")})
 
     def emitir_bilhete(self, email, recurso_id, vence_em, usos, descricao):
         """Um bilhete de entrada num alvo, que vale até `vence_em` e por `usos` conexões. Serve aos clientes que não

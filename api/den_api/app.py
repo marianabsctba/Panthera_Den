@@ -56,6 +56,8 @@ async def ciclo_de_vida(app):
     app.state.motor = autorizacao.Motor.do_env(valores)
     app.state.provedor_admin = provedor.Provedor.do_env(valores) if valores.get("DEN_PROVEDOR_SEGREDO") else None
     app.state.bastion = bastion.Bastion.do_env(valores) if valores.get("DEN_BASTION_CHAVE") else None
+    # Onde as aplicações web atrás do bastion abrem (infra/subir.sh).
+    app.state.aplicacoes = valores.get("DEN_APLICACOES_PUBLICO")
     app.state.cofre = cofre.Cofre.do_env(valores) if valores.get("DEN_COFRE_API_SEGREDO") else None
     app.state.cofre_da_retirada = cofre.Cofre.da_retirada(valores) if valores.get("DEN_COFRE_RETIRADA_SEGREDO") else None
     app.state.cofre_dos_segredos = cofre.Cofre.dos_segredos(valores) if valores.get("DEN_COFRE_SEGREDOS_SEGREDO") else None

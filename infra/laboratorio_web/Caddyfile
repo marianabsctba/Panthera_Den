@@ -1,0 +1,17 @@
+# Aplicação web de laboratório: um painel interno com login (Basic) em HTTPS com certificado próprio.
+# O usuário e o hash da senha vêm do ambiente; a página mostra quem entrou e o que a pessoa pediu.
+{
+	admin off
+	auto_https disable_redirects
+	skip_install_trust
+	default_sni 127.0.0.1
+}
+
+https://127.0.0.1:8443, https://localhost:8443 {
+	tls internal
+	basic_auth {
+		{$PAINEL_USUARIO} {$PAINEL_HASH}
+	}
+	header Content-Type "text/html; charset=utf-8"
+	respond "<html><body><h1>Painel de laboratório</h1><p id=quem>entrou: {http.auth.user.id}</p><p id=caminho>{http.request.uri}</p></body></html>" 200
+}

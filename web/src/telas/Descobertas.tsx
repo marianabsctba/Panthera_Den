@@ -12,7 +12,7 @@ interface Conta {
 }
 interface Varredura { recurso_id: string; nome: string; protocolo: string; estado: string | null; pedida_em: string | null; feita_em: string | null; encontradas: number | null; erro: string | null }
 
-const TIPOS_DE_CONTA: Record<string, string> = { usuario: "Usuário", papel: "Papel", conta_de_servico: "Conta de serviço", grupo: "Grupo" };
+const TIPOS_DE_CONTA: Record<string, string> = { usuario: "Usuário", papel: "Papel", conta_de_servico: "Conta de serviço", grupo: "Grupo", segredo: "Segredo do equipamento" };
 
 function Situacao({ conta }: { conta: Conta }) {
   if (conta.sumiu_em) return <Estado tipo="vencida">Sumiu do destino</Estado>;

@@ -20,7 +20,7 @@ import time
 import httpx
 from psycopg.types.json import Jsonb
 
-from den_trabalhador import bastion, cofre, comum, troca, troca_ad, troca_aws, troca_banco, troca_windows
+from den_trabalhador import bastion, cofre, comum, troca, troca_ad, troca_aws, troca_banco, troca_rede, troca_windows
 from den_trabalhador.rotacionador import _explicar as explicar
 
 INTERVALO = 15
@@ -178,6 +178,74 @@ def contas_mysql(recurso, senha):
     return contas
 
 
+PAPEIS_SQLSERVER = ("sysadmin", "securityadmin", "serveradmin", "setupadmin", "processadmin", "diskadmin", "dbcreator", "bulkadmin")
+
+
+def contas_sqlserver(recurso, senha):
+    """Os logins do servidor, com os papéis fixos de servidor e o CONTROL SERVER (a conta do Den precisa de VIEW ANY DEFINITION)."""
+    con = troca_banco._sqlserver(recurso["alvo_host"], recurso["alvo_porta"], recurso["alvo_usuario"], senha, recurso["alvo_banco"],
+                                 recurso["alvo_conferir_certificado"])
+    try:
+        with con.cursor() as cursor:
+            cursor.execute("""SELECT p.name, p.type_desc, p.is_disabled,
+                                     (SELECT STRING_AGG(r.name, ',') FROM sys.server_role_members m
+                                        JOIN sys.server_principals r ON r.principal_id = m.role_principal_id
+                                       WHERE m.member_principal_id = p.principal_id),
+                                     (SELECT COUNT(*) FROM sys.server_permissions sp WHERE sp.grantee_principal_id = p.principal_id
+                                         AND sp.permission_name = 'CONTROL SERVER' AND sp.state IN ('G', 'W'))
+                                FROM sys.server_principals p
+                               WHERE p.type IN ('S', 'U', 'G', 'E', 'X') AND p.name NOT LIKE '##%%' AND p.name NOT LIKE 'NT %%'""")
+            linhas = cursor.fetchall()
+    finally:
+        con.close()
+    if len(linhas) <= 1:
+        raise RuntimeError("a conta do Den só enxerga a si mesma: dê a ela VIEW ANY DEFINITION para a descoberta")
+    contas = []
+    for nome, tipo, desligado, papeis, controle in linhas:
+        papeis = [p for p in (papeis or "").split(",") if p]
+        motivos = [p for p in PAPEIS_SQLSERVER if p in papeis] + (["CONTROL SERVER"] if controle else [])
+        contas.append({"nome": nome, "login": nome, "tipo": "grupo" if tipo.endswith("GROUP") else "usuario", "privilegiada": bool(motivos),
+                       "motivos": motivos, "detalhes": {"tipo": tipo, "desligado": bool(desligado), "papeis": papeis}})
+    return contas
+
+
+PRIVILEGIOS_ORACLE = ("DBA", "SYSDBA", "SYSOPER", "IMP_FULL_DATABASE", "EXP_FULL_DATABASE", "DATAPUMP_IMP_FULL_DATABASE")
+
+
+def contas_oracle(recurso, senha):
+    """As contas do banco que não são do próprio Oracle, com os papéis de administração e os privilégios ANY
+    (a conta do Den precisa de SELECT_CATALOG_ROLE)."""
+    con = troca_banco._oracle(recurso["alvo_host"], recurso["alvo_porta"], recurso["alvo_usuario"], senha, recurso["alvo_banco"],
+                              recurso["alvo_conferir_certificado"])
+    try:
+        with con.cursor() as cursor:
+            try:
+                cursor.execute("""SELECT u.username, u.account_status,
+                                         (SELECT LISTAGG(r.granted_role, ',') FROM dba_role_privs r WHERE r.grantee = u.username),
+                                         (SELECT LISTAGG(p.privilege, ',') FROM dba_sys_privs p WHERE p.grantee = u.username
+                                             AND (p.privilege LIKE '%ANY%' OR p.privilege IN ('ALTER USER', 'CREATE USER', 'DROP USER',
+                                                  'ALTER SYSTEM', 'ALTER DATABASE', 'BECOME USER', 'AUDIT SYSTEM'))),
+                                         (SELECT MAX(DECODE(a.sysdba, 'TRUE', 'SYSDBA,') || DECODE(a.sysoper, 'TRUE', 'SYSOPER'))
+                                            FROM v$pwfile_users a WHERE a.username = u.username)
+                                    FROM dba_users u WHERE u.oracle_maintained = 'N' ORDER BY u.username""")
+            except troca_banco.oracledb.DatabaseError as erro:
+                if "ORA-00942" in str(erro):
+                    raise RuntimeError("a conta do Den não pode ler o dicionário: dê a ela SELECT_CATALOG_ROLE para a descoberta") from None
+                raise
+            linhas = cursor.fetchall()
+    finally:
+        con.close()
+    contas = []
+    for nome, estado, papeis, privilegios, administracao in linhas:
+        papeis = [p for p in (papeis or "").split(",") if p]
+        privilegios = [p for p in (privilegios or "").split(",") if p]
+        administracao = [p for p in (administracao or "").split(",") if p]
+        motivos = [p for p in PRIVILEGIOS_ORACLE if p in papeis or p in administracao] + privilegios
+        contas.append({"nome": nome, "login": nome, "tipo": "usuario", "privilegiada": bool(motivos), "motivos": motivos,
+                       "detalhes": {"estado": estado, "papeis": papeis}})
+    return contas
+
+
 PAPEIS_DO_CLUSTER = {"cluster-admin": "cluster-admin", "admin": "admin", "edit": "edit"}
 
 
@@ -225,8 +293,17 @@ def contas_do_destino(recurso, cofre_, portao):
         return contas_postgres(recurso, senha)
     if protocolo == "mysql":
         return contas_mysql(recurso, senha)
+    if protocolo == "sqlserver":
+        return contas_sqlserver(recurso, senha)
+    if protocolo == "oracle":
+        return contas_oracle(recurso, senha)
     if protocolo == "kubernetes":
         return contas_kubernetes(recurso, senha)
+    if protocolo == "ios":
+        conhecidas = troca.chaves_conhecidas(portao._pedir("GET", "/ssh/known-hosts").json(), recurso["alvo_host"], recurso["alvo_porta"])
+        if not conhecidas:
+            raise RuntimeError("o bastion ainda não conhece a chave deste equipamento: entre uma vez pelo bastion")
+        return troca_rede.contas(recurso["alvo_host"], recurso["alvo_porta"], recurso["alvo_usuario"], senha, conhecidas)
     if protocolo == "ad":
         return troca_ad.contas_privilegiadas(recurso["alvo_host"], recurso["alvo_porta"], recurso["alvo_usuario"], senha,
                                              recurso["alvo_conferir_certificado"])
@@ -284,7 +361,7 @@ def agendar(con):
            SELECT r.organizacao_id, r.id, 'agenda', 'Den: descoberta'
              FROM recursos r
             WHERE r.alvo_autenticacao = 'senha' AND r.credencial_gravada_em IS NOT NULL
-              AND (r.alvo_protocolo IN ('ssh', 'postgres', 'mysql', 'kubernetes', 'ad', 'aws') OR r.alvo_porta_winrm IS NOT NULL)
+              AND (r.alvo_protocolo IN ('ssh', 'postgres', 'mysql', 'kubernetes', 'ad', 'aws', 'sqlserver', 'oracle', 'ios') OR r.alvo_porta_winrm IS NOT NULL)
               AND NOT EXISTS (SELECT 1 FROM varreduras v WHERE v.recurso_id = r.id
                                AND (v.estado = 'pendente' OR v.pedida_em > now() - make_interval(hours => %s)))
            ON CONFLICT DO NOTHING RETURNING id""", (HORAS_ENTRE_VARREDURAS,)).fetchall())

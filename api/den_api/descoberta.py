@@ -15,7 +15,7 @@ from den_api.nucleo import auditar, da_organizacao, exige
 
 rotas = APIRouter()
 
-TIPO_DO_PROTOCOLO = {"ssh": "servidor", "rdp": "servidor", "postgres": "banco", "mysql": "banco", "kubernetes": "cluster", "ad": "diretorio", "aws": "nuvem"}
+TIPO_DO_PROTOCOLO = {"ssh": "servidor", "rdp": "servidor", "postgres": "banco", "mysql": "banco", "kubernetes": "cluster", "ad": "diretorio", "aws": "nuvem", "sqlserver": "banco", "oracle": "banco", "ios": "rede"}
 
 
 class Ignorar(BaseModel):
@@ -40,7 +40,7 @@ def listar(request: Request, sessao=Depends(exige(permissoes.VER_AUDITORIA))):
                  FROM recursos r
                  LEFT JOIN LATERAL (SELECT estado, pedida_em, feita_em, encontradas, erro FROM varreduras x WHERE x.recurso_id = r.id
                                      ORDER BY x.pedida_em DESC LIMIT 1) v ON true
-                WHERE (r.alvo_protocolo IN ('ssh', 'postgres', 'mysql', 'kubernetes', 'ad') OR r.alvo_porta_winrm IS NOT NULL) AND r.alvo_autenticacao = 'senha'
+                WHERE (r.alvo_protocolo IN ('ssh', 'postgres', 'mysql', 'kubernetes', 'ad', 'aws', 'sqlserver', 'oracle', 'ios') OR r.alvo_porta_winrm IS NOT NULL) AND r.alvo_autenticacao = 'senha'
                 ORDER BY r.nome""").fetchall()
     return {"contas": contas, "varreduras": varreduras}
 
@@ -53,7 +53,7 @@ def descobrir(recurso_id: UUID, request: Request, sessao=Depends(exige(permissoe
                               (recurso_id,)).fetchone()
         if not recurso:
             raise HTTPException(status_code=404)
-        descobre = recurso["alvo_protocolo"] in ("ssh", "postgres", "mysql", "kubernetes", "ad", "aws") or recurso["alvo_porta_winrm"]
+        descobre = recurso["alvo_protocolo"] in ("ssh", "postgres", "mysql", "kubernetes", "ad", "aws", "sqlserver", "oracle", "ios") or recurso["alvo_porta_winrm"]
         if not descobre or recurso["alvo_autenticacao"] != "senha":
             raise HTTPException(status_code=422, detail="O Den descobre contas em servidor Linux, Windows com WinRM, banco, cluster, domínio do AD e conta da AWS "
                                                         "com a credencial no cofre.")

@@ -71,6 +71,9 @@ case "$DOMINIO" in *:*) REDIRECIONAR="auto_https disable_redirects" ;; esac
 COPIAS="$(valor DEN_COPIAS || true)"; COPIAS="${COPIAS:-2}"
 API_ENDERECOS="$(valor DEN_API_ENDERECOS || true)"
 [ -n "$API_ENDERECOS" ] || API_ENDERECOS="$(for n in $(seq 1 "$COPIAS"); do printf '127.0.0.1:%s ' $((8699 + n)); done)"
+# As aplicações web atrás do bastion têm uma porta só delas (DEN_APLICACOES_PORTA), no mesmo nome da console.
+PORTA_DAS_APLICACOES="$(valor DEN_APLICACOES_PORTA || true)"; PORTA_DAS_APLICACOES="${PORTA_DAS_APLICACOES:-8444}"
+definir DEN_APLICACOES_PUBLICO "https://${DOMINIO%%:*}:$PORTA_DAS_APLICACOES"
 cat >"$DESTINO/Caddyfile" <<CADDY
 {
   # Sem a API de administração da borda: ela não tem senha, e qualquer conta da máquina (ou um pedido forjado de dentro)
@@ -122,6 +125,29 @@ $DOMINIO {
       health_interval 3s
       health_timeout 2s
       fail_duration 30s
+    }
+  }
+}
+
+# Aplicações web atrás do bastion. Esta porta é toda do bastion: ele mostra a aplicação escolhida (?warpgate-target=)
+# com o login dela preenchido pelo cofre, e só para quem tem o acesso valendo. A sessão do bastion é a mesma da porta da
+# console (o cookie vale para o nome, não para a porta). As telas dele não existem aqui: caem em Meus servidores do Den.
+${DOMINIO%%:*}:$PORTA_DAS_APLICACOES {
+  $TLS
+  header {
+    Strict-Transport-Security "max-age=31536000"
+    -Server
+  }
+  route {
+    @bastion_tela {
+      path /@warpgate /@warpgate/*
+      not path /@warpgate/api/*
+    }
+    redir @bastion_tela https://$DOMINIO/servidores 302
+    reverse_proxy https://127.0.0.1:8889 {
+      transport http {
+        tls_insecure_skip_verify
+      }
     }
   }
 }

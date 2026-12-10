@@ -12,9 +12,9 @@ export interface Recurso { id: string; tipo: string; nome: string; criado_em: st
   direitos: Direito[] }
 
 // O que pode ficar atrás do bastion, por tipo de recurso, e a porta de costume de cada protocolo.
-const PROTOCOLOS_DO_TIPO: Record<string, string[]> = { servidor: ["ssh", "rdp"], banco: ["postgres", "mysql"], cluster: ["kubernetes"], diretorio: ["ad"], nuvem: ["aws"] };
-const PORTA_PADRAO: Record<string, number> = { ssh: 22, rdp: 3389, postgres: 5432, mysql: 3306, kubernetes: 6443, ad: 636, aws: 443 };
-const ROTACIONAVEIS = ["ssh", "postgres", "mysql", "ad", "aws"];
+const PROTOCOLOS_DO_TIPO: Record<string, string[]> = { servidor: ["ssh", "rdp"], banco: ["postgres", "mysql", "sqlserver", "oracle"], cluster: ["kubernetes"], diretorio: ["ad"], nuvem: ["aws"], aplicacao: ["web"], rede: ["ios"] };
+const PORTA_PADRAO: Record<string, number> = { ssh: 22, rdp: 3389, postgres: 5432, mysql: 3306, kubernetes: 6443, ad: 636, aws: 443, web: 443, sqlserver: 1433, oracle: 1521, ios: 22 };
+const ROTACIONAVEIS = ["ssh", "postgres", "mysql", "ad", "aws", "sqlserver", "oracle", "ios"];
 
 function NovoRecurso({ aberto, aoFechar, aoCriar }: { aberto: boolean; aoFechar: () => void; aoCriar: () => void }) {
   const [tipo, setTipo] = useState("aplicacao");
@@ -30,6 +30,7 @@ function NovoRecurso({ aberto, aoFechar, aoCriar }: { aberto: boolean; aoFechar:
   const [winrm, setWinrm] = useState<number | string>("");
   const [conta, setConta] = useState("");
   const [papel, setPapel] = useState("");
+  const [url, setUrl] = useState("");
   const [diasDeRotacao, setDiasDeRotacao] = useState<number | string>(30);
   const [erro, setErro] = useState<string | null>(null);
   const protocolos = PROTOCOLOS_DO_TIPO[tipo] ?? [];
@@ -41,6 +42,8 @@ function NovoRecurso({ aberto, aoFechar, aoCriar }: { aberto: boolean; aoFechar:
   const comBastion = protocolos.length > 0 && (bastion || foraDoBastion);
   // Só o SSH entra com a chave do bastion; o resto sempre com a credencial do cofre.
   const pelaChave = protocolo === "ssh" && autenticacao === "chave";
+  // Aplicação web: o endereço dela diz onde o bastion vai buscar; o login fica no cofre.
+  const web = protocolo === "web";
   // Windows: com a porta do WinRM, o Den troca a senha da conta e descobre as contas da máquina.
   const comWinrm = protocolo === "rdp" && Number(winrm) > 0;
   const rotaciona = ROTACIONAVEIS.includes(protocolo) || comWinrm;
@@ -59,8 +62,9 @@ function NovoRecurso({ aberto, aoFechar, aoCriar }: { aberto: boolean; aoFechar:
       ? { alvo_host: host.trim(), alvo_porta: Number(porta), alvo_usuario: usuario.trim(), alvo_autenticacao: pelaChave ? "chave" : "senha",
           alvo_credencial: protocolo === "ssh" && autenticacao === "chave_ssh" ? "chave_ssh" : "senha",
           alvo_protocolo: protocolo, alvo_banco: tipo === "banco" && nomeDoBanco.trim() ? nomeDoBanco.trim() : null,
-          alvo_conferir_certificado: protocolo === "ssh" || conferir, rotacao_dias: Number(diasDeRotacao) || null,
+          alvo_conferir_certificado: protocolo === "ssh" || protocolo === "ios" || conferir, rotacao_dias: Number(diasDeRotacao) || null,
           alvo_porta_winrm: comWinrm ? Number(winrm) : null } : {};
+    if (comBastion && web) Object.assign(alvo, { alvo_url: url.trim(), alvo_host: null, alvo_porta: null, rotacao_dias: null });
     if (foraDoBastion) Object.assign(alvo, { alvo_autenticacao: "senha" });
     if (nuvem) Object.assign(alvo, { alvo_nuvem_conta: conta.trim(), alvo_nuvem_papel: papel.trim() || null });
     const r = await enviar("/api/recursos", { tipo, nome, ...alvo });
@@ -75,6 +79,8 @@ function NovoRecurso({ aberto, aoFechar, aoCriar }: { aberto: boolean; aoFechar:
     servidor: "SSH ou área de trabalho remota, com a sessão gravada, liberado só pelo tempo aprovado",
     banco: "Cada consulta gravada, com a senha no cofre, liberado só pelo tempo aprovado",
     cluster: "kubectl com certificado só da pessoa, cada chamada à API gravada, liberado só pelo tempo aprovado",
+    aplicacao: "A aplicação web abre pelo bastion já com o login do cofre, só para quem tem o acesso e pelo tempo aprovado",
+    rede: "SSH no console do equipamento pelo bastion, com a sessão gravada e a senha local no cofre",
   };
   const doDiretorio = "A senha da conta fica no cofre. O Den a troca sozinho pela própria conta, por LDAPS (sem administrador do domínio), a cada tantos dias e depois de cada retirada, e descobre as contas privilegiadas do domínio.";
   const daNuvem = "A chave de acesso de um usuário do IAM fica no cofre, e o Den a troca sozinho pela própria chave. Com um papel, quem tem o acesso aprovado recebe credenciais temporárias dele (até 1 hora, com o e-mail no CloudTrail), negadas quando o acesso cai. O Den também lista quem é administrador na conta.";
@@ -82,6 +88,10 @@ function NovoRecurso({ aberto, aoFechar, aoCriar }: { aberto: boolean; aoFechar:
     rdp: "A senha do Windows fica no cofre e o bastion entra com ela: quem acessa não a conhece. Com a porta do WinRM, o Den a troca sozinho pela própria conta e descobre as contas privilegiadas da máquina.",
     kubernetes: "O token da conta de serviço fica no cofre e o bastion fala com o cluster usando ele. Cada pessoa recebe um certificado próprio, revogado quando o acesso cai.",
     postgres: "A senha do banco fica no cofre e o bastion a busca na hora de entrar. Ninguém a vê de volta, e o Den a troca sozinho, com a própria conta, sem precisar de administrador.",
+    sqlserver: "Fora do bastion (ele não fala o protocolo do SQL Server): a senha do login fica no cofre, sai em Retirada de senha com controle duplo, e o Den a troca sozinho pela própria conta (ALTER LOGIN com a senha antiga) e lista quem tem papel de administração do servidor.",
+    oracle: "Fora do bastion (ele não fala o protocolo do Oracle): a senha da conta fica no cofre, sai em Retirada de senha com controle duplo, e o Den a troca sozinho no próprio login e lista quem tem DBA ou privilégio ANY. Em Banco, o serviço (por exemplo FREEPDB1).",
+    web: "Login Basic da aplicação: a senha fica no cofre, e o bastion a põe em cada pedido de quem tem o acesso. Ninguém a vê. Troca manual, gravando a senha nova aqui.",
+    ios: "Conta local do Cisco IOS / IOS-XE com privilege 15: a senha fica no cofre e o bastion entra com ela. O Den a troca sozinho (username ... secret e write memory) e lista as contas locais e o enable secret.",
   };
   return (
     <Modal opened={aberto} onClose={aoFechar} title="Novo recurso">
@@ -96,9 +106,16 @@ function NovoRecurso({ aberto, aoFechar, aoCriar }: { aberto: boolean; aoFechar:
               <SegmentedControl value={protocolo} onChange={mudarProtocolo} data={protocolos.map((p) => ({ value: p, label: PROTOCOLOS[p] }))} />
             )}
             {comBastion && tipo === "banco" && (
-              <TextInput label="Banco" placeholder="vendas" value={nomeDoBanco} onChange={(e) => setNomeDoBanco(e.currentTarget.value)} />
+              <TextInput label={protocolo === "oracle" ? "Serviço" : "Banco"} placeholder={protocolo === "oracle" ? "FREEPDB1" : "vendas"} value={nomeDoBanco}
+                onChange={(e) => setNomeDoBanco(e.currentTarget.value)} required={protocolo === "oracle"} />
             )}
-            {comBastion && (
+            {comBastion && web && (
+              <Group grow align="flex-start">
+                <TextInput label="Endereço da aplicação" placeholder="https://painel.interno:8443" value={url} onChange={(e) => setUrl(e.currentTarget.value)} required />
+                <TextInput label="Usuário" placeholder="operador" value={usuario} onChange={(e) => setUsuario(e.currentTarget.value)} required />
+              </Group>
+            )}
+            {comBastion && !web && (
               <Group grow align="flex-start">
                 <TextInput label={diretorio ? "Controlador de domínio" : nuvem ? "Endereço da API" : "Endereço"} description={nuvem ? "amazonaws.com para a AWS" : undefined}
                   placeholder={diretorio ? "dc01.empresa.local" : tipo === "cluster" ? "api.cluster.interno" : "10.0.0.12"} value={host} onChange={(e) => setHost(e.currentTarget.value)} required />
@@ -135,7 +152,7 @@ function NovoRecurso({ aberto, aoFechar, aoCriar }: { aberto: boolean; aoFechar:
               <NumberInput label={nuvem ? "Trocar a chave a cada (dias)" : "Trocar a senha a cada (dias)"} description="Além disso, ela é trocada depois de cada uso." min={1} max={365}
                 value={diasDeRotacao} onChange={setDiasDeRotacao} />
             )}
-            {comBastion && protocolo !== "ssh" && (
+            {comBastion && protocolo !== "ssh" && protocolo !== "ios" && (
               <Switch label="Conferir o certificado do destino" checked={conferir} onChange={(e) => setConferir(e.currentTarget.checked)}
                 description={conferir ? "O bastion só fala com o destino se o certificado dele for de uma autoridade conhecida." : "Desligado: a conexão é cifrada, mas sem saber se é mesmo o destino. Use só com certificado próprio."} />
             )}
@@ -288,7 +305,7 @@ function SenhaNoCofre({ recurso, aoFechar, aoGravar }: { recurso: Recurso | null
           ? <Textarea label="Chave privada da conta" description="OpenSSH ou PEM, sem frase: o cofre já a protege" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
               autosize minRows={6} maxRows={12} value={senha} onChange={(e) => setSenha(e.currentTarget.value)} autoComplete="off" spellCheck={false}
               styles={{ input: { fontFamily: "monospace", fontSize: 12 } }} required />
-          : <PasswordInput label={{ banco: "Senha do banco", cluster: "Token da conta de serviço", nuvem: "Chave secreta" }[recurso?.tipo ?? ""] ?? "Senha do servidor"} value={senha} onChange={(e) => setSenha(e.currentTarget.value)} autoComplete="new-password" required />}
+          : <PasswordInput label={{ banco: "Senha do banco", cluster: "Token da conta de serviço", nuvem: "Chave secreta", aplicacao: "Senha da aplicação", rede: "Senha do equipamento" }[recurso?.tipo ?? ""] ?? "Senha do servidor"} value={senha} onChange={(e) => setSenha(e.currentTarget.value)} autoComplete="new-password" required />}
         {erro && <Alert color="red" variant="light" p="xs"><Text size="sm">{erro}</Text></Alert>}
         <Group justify="flex-end">
           <Button variant="subtle" color="gray" onClick={fechar}>Cancelar</Button>
@@ -315,7 +332,7 @@ export function Catalogo() {
       {!dados ? <Carregando erro={erro} /> : dados.length === 0 ? <Painel><Vazio>Nenhum recurso cadastrado.</Vazio></Painel> : (
         <Stack>
           {dados.map((r) => (
-            <Painel key={r.id} titulo={r.nome} acao={<Group gap="xs"><Badge variant="light" color="gray" tt="none">{TIPOS_DE_RECURSO[r.tipo]}</Badge>{r.alvo_host && <Badge variant="outline" color="pink" tt="none">{r.alvo_protocolo === "ad" ? "Active Directory" : `bastion · ${PROTOCOLOS[r.alvo_protocolo ?? "ssh"]}`}</Badge>}{gerir && <Button size="xs" onClick={() => setNoRecurso(r)}>Novo direito</Button>}</Group>}>
+            <Painel key={r.id} titulo={r.nome} acao={<Group gap="xs"><Badge variant="light" color="gray" tt="none">{TIPOS_DE_RECURSO[r.tipo]}</Badge>{r.alvo_host && <Badge variant="outline" color="pink" tt="none">{r.alvo_protocolo === "ad" ? "Active Directory" : ["sqlserver", "oracle"].includes(r.alvo_protocolo ?? "") ? `fora do bastion · ${PROTOCOLOS[r.alvo_protocolo!]}` : `bastion · ${PROTOCOLOS[r.alvo_protocolo ?? "ssh"]}`}</Badge>}{gerir && <Button size="xs" onClick={() => setNoRecurso(r)}>Novo direito</Button>}</Group>}>
               {r.alvo_autenticacao === "senha" && <SenhaDoServidor recurso={r} gerir={gerir} aoGravar={() => setNoCofre(r)} aoMudar={recarregar} />}
               {r.alvo_protocolo === "ad" && (
                 <Text size="xs" c="dimmed" mb="sm">

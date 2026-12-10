@@ -29,7 +29,8 @@ trap 'rm -f "$CHAVE_DO_BASTION"' EXIT
 bastion() { curl -fsSk -H @"$CHAVE_DO_BASTION" -H "Content-Type: application/json" "$@"; }
 
 if [ "${1:-}" = "--parar" ]; then
-  docker rm -f den-laboratorio den-lab-postgres den-lab-mysql den-lab-rdp den-lab-k3s den-lab-externos den-lab-estacao den-lab-ad den-lab-nuvem >/dev/null 2>&1 || true
+  docker rm -f den-laboratorio den-lab-postgres den-lab-mysql den-lab-rdp den-lab-k3s den-lab-externos den-lab-estacao den-lab-ad den-lab-nuvem \
+    den-lab-web den-lab-sqlserver den-lab-oracle den-lab-rede >/dev/null 2>&1 || true
   exit 0
 fi
 
@@ -66,6 +67,10 @@ for _ in $(seq 1 60); do
   sleep 1
 done
 [ -n "$LINHA" ] || { echo "O servidor de laboratório não respondeu. Veja: docker logs den-laboratorio" >&2; exit 1; }
+# Todo o Den chega ao laboratório pelo mesmo endereço (o portão do Docker), e as contas de testes antigos, com senha
+# velha no cofre, erram a senha nele todo dia: a penalidade por endereço do OpenSSH (PerSourcePenalties) bloquearia o
+# bastion junto. Só no laboratório, ela fica desligada.
+docker exec den-laboratorio sh -c 'grep -q "^PerSourcePenalties" /config/sshd/sshd_config || echo "PerSourcePenalties no" >> /config/sshd/sshd_config; pkill -HUP -o -x sshd.pam'
 TIPO="$(echo "$LINHA" | awk '{print $2}')"; CHAVE_DO_HOST="$(echo "$LINHA" | awk '{print $3}')"
 bastion "$API/ssh/known-hosts" | python3.12 -c '
 import json, sys
@@ -174,6 +179,59 @@ cat >>"$DESTINO/laboratorio.txt" <<TXT
 AWS (moto): https://127.0.0.1:14566   Conta: 123456789012   Usuário do Den: den-integracao   Papel: den-admin
 Chaves (mudam a cada partida do contêiner): docker exec den-lab-nuvem cat /lab/credenciais.json
 TXT
+
+# Uma aplicação web atrás do bastion: um painel em HTTPS (certificado próprio) que só abre com o login Basic da conta
+# operador. Quem tem o acesso no Den abre o painel sem ver a senha: o bastion põe o login no pedido.
+LAB="$(cd "$(dirname "$0")" && pwd)"
+SENHA_WEB="$(sorteio)"
+HASH_WEB="$(docker run --rm caddy:2.11-alpine caddy hash-password --plaintext "$SENHA_WEB")"
+docker rm -f den-lab-web >/dev/null 2>&1 || true
+docker run -d --name den-lab-web --restart unless-stopped -p 127.0.0.1:18443:8443 -e PAINEL_USUARIO=operador -e PAINEL_HASH="$HASH_WEB"   -v "$LAB/laboratorio_web/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2.11-alpine >/dev/null
+cat >>"$DESTINO/laboratorio.txt" <<TXT
+
+Aplicação web (painel): https://127.0.0.1:18443   Conta: operador
+Senha do painel: $SENHA_WEB
+TXT
+
+# SQL Server e Oracle de laboratório (fora do bastion: ele não fala esses protocolos).
+bash "$LAB/laboratorio_bancos/subir.sh" "$DESTINO/laboratorio.txt"
+
+# Um equipamento de rede: o SIMULADOR do Den com o dialeto do Cisco IOS / IOS-XE (não é um equipamento Cisco). A chave
+# SSH dele fica no volume e sobrevive a uma nova montagem; as contas voltam do zero.
+SENHA_REDE="$(sorteio)"; ENABLE_REDE="$(sorteio)"; OUTRAS_REDE="$(sorteio)"
+docker build -q -t den-lab-rede "$LAB/laboratorio_rede" >/dev/null
+docker rm -f den-lab-rede >/dev/null 2>&1 || true
+docker create --name den-lab-rede --restart unless-stopped -p 127.0.0.1:12222:22 -v den-lab-rede:/dados den-lab-rede >/dev/null
+INICIAL_REDE="$(mktemp)"
+cat >"$INICIAL_REDE" <<JSON
+{"hostname": "den-lab-rtr1", "enable": "$ENABLE_REDE", "usuarios": {
+  "den_admin": {"privilegio": 15, "senha": "$SENHA_REDE"},
+  "netops": {"privilegio": 15, "senha": "$OUTRAS_REDE"},
+  "suporte": {"privilegio": 1, "senha": "$OUTRAS_REDE"}}}
+JSON
+docker cp "$INICIAL_REDE" den-lab-rede:/dados/recomecar.json && rm -f "$INICIAL_REDE"
+docker start den-lab-rede >/dev/null
+cat >>"$DESTINO/laboratorio.txt" <<TXT
+
+Equipamento de rede (simulador IOS): 127.0.0.1   Porta: 12222 (SSH)   Conta: den_admin (privilege 15)
+Senha do equipamento: $SENHA_REDE
+Senha das outras contas do equipamento (netops com privilege 15, suporte com privilege 1): $OUTRAS_REDE
+Enable secret do equipamento: $ENABLE_REDE
+TXT
+# O bastion confere a chave do equipamento, como a de um servidor.
+LINHA=""
+for _ in $(seq 1 30); do
+  LINHA="$(ssh-keyscan -t rsa -p 12222 127.0.0.1 2>/dev/null | grep -v '^#' | head -1 || true)"
+  [ -n "$LINHA" ] && break
+  sleep 1
+done
+[ -n "$LINHA" ] || { echo "O equipamento de laboratório não respondeu. Veja: docker logs den-lab-rede" >&2; exit 1; }
+bastion "$API/ssh/known-hosts" | python3.12 -c '
+import json, sys
+for k in json.load(sys.stdin):
+    if k["host"] == "127.0.0.1" and k["port"] == 12222:
+        print(k["id"])' | while read -r antigo; do bastion -X DELETE "$API/ssh/known-hosts/$antigo" >/dev/null; done
+bastion -X POST "$API/ssh/known-hosts" -d "{\"host\": \"127.0.0.1\", \"port\": 12222, \"key_type\": \"$(echo "$LINHA" | awk '{print $2}')\", \"key_base64\": \"$(echo "$LINHA" | awk '{print $3}')\"}" >/dev/null
 
 # A máquina Windows não é um contêiner: infra/laboratorio_windows/criar_vm.ps1 a cria no Hyper-V, no PowerShell como
 # administrador, e deixa as senhas num arquivo do lado do Windows. Elas passam a morar aqui, e o arquivo de lá é apagado.

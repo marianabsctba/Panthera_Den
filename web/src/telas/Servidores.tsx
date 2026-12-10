@@ -95,11 +95,29 @@ function Aprovacoes() {
 }
 
 export function Servidores() {
-  const { dados, erro } = useDados<{ email: string; servidores: Servidor[] }>("/api/meus-servidores");
+  const { dados, erro } = useDados<{ email: string; servidores: Servidor[]; endereco_das_aplicacoes: string | null }>("/api/meus-servidores");
   const [bilhete, setBilhete] = useState<Bilhete | null>(null);
   const [falha, setFalha] = useState<string | null>(null);
   const [aviso, setAviso] = useState<string | null>(null);
   const [aws, setAws] = useState<SessaoNaAws | null>(null);
+  const enderecoDaAplicacao = (id: string) => `${dados!.endereco_das_aplicacoes}/?warpgate-target=den-${id}`;
+  // A aplicação web abre pelo bastion, que precisa saber quem é a pessoa: sem a ligação, liga antes (sem digitar nada) e volta.
+  const abrirAplicacao = async (s: Servidor) => {
+    setFalha(null);
+    const info = await fetch(`${BASTION}/info`, { credentials: "same-origin" }).then((r) => r.json()).catch(() => ({}));
+    if (info.username) {
+      window.open(enderecoDaAplicacao(s.recurso_id), "_blank", "noopener");
+      return;
+    }
+    sessionStorage.setItem("den:abrir-aplicacao", s.recurso_id);
+    conectarAoBastion();
+  };
+  useEffect(() => {
+    const pendente = sessionStorage.getItem("den:abrir-aplicacao");
+    if (!dados || !pendente) return;
+    sessionStorage.removeItem("den:abrir-aplicacao");
+    if (dados.servidores.some((s) => s.recurso_id === pendente && s.protocolo === "web")) window.location.assign(enderecoDaAplicacao(pendente));
+  }, [dados]);
   const comando = (s: Servidor) => comandoDeEntrada(s.protocolo, dados!.email, s.recurso_id, s.banco);
   const pedirBilhete = async (s: Servidor) => {
     setFalha(null);
@@ -136,7 +154,7 @@ export function Servidores() {
   const variaveis = aws && [`export AWS_ACCESS_KEY_ID=${aws.chave_de_acesso}`, `export AWS_SECRET_ACCESS_KEY=${aws.segredo}`, `export AWS_SESSION_TOKEN=${aws.token}`].join("\n");
   return (
     <>
-      <Cabecalho titulo="Meus servidores" ajuda="Os servidores, bancos e clusters que você pode acessar agora, e as entradas esperando a sua aprovação. A sessão é gravada." />
+      <Cabecalho titulo="Meus servidores" ajuda="Os servidores, bancos, clusters, aplicações e equipamentos de rede que você pode acessar agora, e as entradas esperando a sua aprovação. A sessão é gravada." />
       <Stack>
         <Painel titulo="Aprovação de entrada">
           <Aprovacoes />
@@ -149,6 +167,7 @@ export function Servidores() {
               { titulo: "Vence", celula: (s) => <Text size="sm">{falta(s.expira_em)}</Text> },
               { titulo: "Para entrar", celula: (s) => (
                 s.protocolo === "aws" ? <Button size="xs" variant="light" onClick={() => pedirSessaoNaAws(s)}>Gerar credenciais temporárias</Button> :
+                s.protocolo === "web" ? <Button size="xs" variant="light" disabled={!dados.endereco_das_aplicacoes} onClick={() => abrirAplicacao(s)}>Abrir a aplicação</Button> :
                 <Group gap="xs" wrap="nowrap">
                   <Code className="mono">{comando(s)}</Code>
                   <CopyButton value={comando(s)}>{({ copied, copy }) => <Button size="xs" miw={80} style={{ flexShrink: 0 }} onClick={copy}>{copied ? "Copiado" : "Copiar"}</Button>}</CopyButton>

@@ -20,7 +20,7 @@ import time
 import paramiko
 from psycopg.types.json import Jsonb
 
-from den_trabalhador import bastion, cofre, comum, troca, troca_ad, troca_aws, troca_banco, troca_windows
+from den_trabalhador import bastion, cofre, comum, troca, troca_ad, troca_aws, troca_banco, troca_rede, troca_windows
 
 INTERVALO = 10
 TENTATIVAS = 5
@@ -69,7 +69,7 @@ def _explicar(erro):
     if isinstance(erro, troca.ServidorDesconhecido):
         return "a chave do servidor mudou ou não é a que o bastion conhece: confira o servidor antes de trocar"
     if (isinstance(erro, (TimeoutError, OSError, paramiko.SSHException, troca_banco.psycopg.OperationalError,
-                         troca_banco.pymysql.err.OperationalError)) or troca_ad.erro_de_rede(erro) or troca_windows.erro_de_rede(erro)
+                         troca_banco.pymysql.err.OperationalError)) or troca_banco.erro_de_rede(erro) or troca_ad.erro_de_rede(erro) or troca_windows.erro_de_rede(erro)
             or troca_aws.erro_de_rede(erro)):
         return f"não foi possível falar com o servidor: {erro}"[:400]
     return str(erro)[:400]
@@ -125,6 +125,16 @@ def executar(item, cofre_, portao):
         else:
             def trocar(atual, nova):
                 troca.trocar(*destino, atual, nova, conhecidas)
+    elif item["alvo_protocolo"] == "ios":
+        conhecidas = troca.chaves_conhecidas(portao._pedir("GET", "/ssh/known-hosts").json(), item["alvo_host"], item["alvo_porta"])
+        if not conhecidas:
+            return "o bastion ainda não conhece a chave deste equipamento: entre uma vez pelo bastion para ela ficar registrada"
+
+        def abre(senha):
+            troca_rede.entrar(*destino, senha, conhecidas).fechar()
+
+        def trocar(atual, nova):
+            troca_rede.trocar(*destino, atual, nova, conhecidas)
     elif item["alvo_protocolo"] == "rdp":
         maquina = (item["alvo_host"], item["alvo_porta_winrm"], item["alvo_usuario"])
 
@@ -154,7 +164,8 @@ def executar(item, cofre_, portao):
             cofre_.guardar(org, recurso, atual)
         except Exception:
             cofre_.guardar(org, recurso, atual)
-    nova = troca.nova_chave() if troca.e_chave(atual) else troca.nova_senha()
+    # O IOS trata ? e espaço de outro jeito: no equipamento de rede a senha é só de letras e números.
+    nova = troca.nova_chave() if troca.e_chave(atual) else troca_rede.nova_senha() if item["alvo_protocolo"] == "ios" else troca.nova_senha()
     cofre_.guardar(org, recurso, atual, senha_em_troca=nova)
     try:
         trocar(atual, nova)

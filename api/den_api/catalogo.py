@@ -1,7 +1,9 @@
 """Catálogo: identidades (pessoas, máquinas e agentes de IA), recursos e os direitos que se pede em cada um."""
 
+import base64
 import logging
 import re
+import urllib.parse
 from datetime import timedelta
 from typing import Literal
 from uuid import UUID
@@ -19,7 +21,7 @@ log = logging.getLogger("den_api")
 
 DIAS_MAXIMOS_DO_AGENTE = 90
 # Onde o rotacionador sabe trocar a credencial.
-ROTACIONAVEIS = ("ssh", "postgres", "mysql", "ad", "aws")
+ROTACIONAVEIS = ("ssh", "postgres", "mysql", "ad", "aws", "sqlserver", "oracle", "ios")
 
 
 class NovaIdentidade(BaseModel):
@@ -204,7 +206,9 @@ class NovoRecurso(BaseModel):
     alvo_usuario: str | None = Field(default=None, max_length=64, pattern=r"^[A-Za-z0-9._-]+$")
     # Servidor entra por SSH ou RDP; banco, por PostgreSQL ou MySQL; cluster, pela API do Kubernetes.
     # Sem escolher, servidor é SSH e cluster é Kubernetes.
-    alvo_protocolo: Literal["ssh", "rdp", "postgres", "mysql", "kubernetes", "ad", "aws"] | None = None
+    alvo_protocolo: Literal["ssh", "rdp", "postgres", "mysql", "kubernetes", "ad", "aws", "web", "sqlserver", "oracle", "ios"] | None = None
+    # Aplicação web atrás do bastion: o endereço dela (o endereço e a porta saem daqui).
+    alvo_url: str | None = Field(default=None, max_length=2048, pattern=r"^https?://[A-Za-z0-9.:_\[\]-]+(/[^\s]*)?$")
     alvo_banco: str | None = Field(default=None, max_length=63, pattern=r"^[A-Za-z0-9_$-]+$")
     # Windows (RDP): a porta do WinRM em HTTPS liga a troca da senha e a descoberta pela própria conta.
     alvo_porta_winrm: int | None = Field(default=None, ge=1, le=65535)
@@ -247,7 +251,7 @@ def listar_recursos(request: Request, sessao=Depends(exige(permissoes.VER_CATALO
     with da_organizacao(request, sessao) as con:
         recursos = con.execute("""SELECT r.id, r.tipo, r.nome, r.criado_em, r.alvo_host, r.alvo_porta, r.alvo_usuario, r.alvo_autenticacao,
                                          r.alvo_protocolo, r.alvo_banco, r.alvo_conferir_certificado, r.alvo_porta_winrm, r.rotaciona,
-                                         r.alvo_nuvem_conta, r.alvo_nuvem_papel, r.alvo_credencial, r.alvo_chave_publica,
+                                         r.alvo_nuvem_conta, r.alvo_nuvem_papel, r.alvo_credencial, r.alvo_chave_publica, r.alvo_url,
                                          r.credencial_gravada_em, r.credencial_trocada_em, r.rotacao_dias, r.rotacionar_apos_uso,
                                          u.estado AS ultima_troca, u.erro AS erro_da_ultima_troca, u.pedida_em AS ultima_troca_em
                                     FROM recursos r
@@ -268,23 +272,40 @@ def listar_recursos(request: Request, sessao=Depends(exige(permissoes.VER_CATALO
 
 @rotas.post("/api/recursos", status_code=201)
 def criar_recurso(dados: NovoRecurso, request: Request, sessao=Depends(exige(permissoes.GERIR_CATALOGO))):
+    if dados.alvo_url:
+        # Aplicação web: o endereço e a porta vêm do endereço da aplicação.
+        if dados.tipo != "aplicacao":
+            raise HTTPException(status_code=422, detail="Endereço web é de aplicação.")
+        partes = urllib.parse.urlsplit(dados.alvo_url)
+        dados.alvo_host, dados.alvo_protocolo = partes.hostname, "web"
+        dados.alvo_porta = partes.port or (443 if partes.scheme == "https" else 80)
+        dados.alvo_autenticacao = "senha"
+    if dados.tipo == "rede":
+        # No equipamento de rede o bastion entra com a conta local e a senha do cofre (a chave do bastion não vai para o IOS).
+        dados.alvo_autenticacao = "senha"
     alvo = (dados.alvo_host, dados.alvo_porta, dados.alvo_usuario)
     if any(alvo) and not all(alvo):
         raise HTTPException(status_code=422, detail="Para usar o bastion, informe endereço, porta e usuário do servidor.")
     protocolo = None
     if all(alvo):
-        protocolo = dados.alvo_protocolo or {"servidor": "ssh", "cluster": "kubernetes", "diretorio": "ad", "nuvem": "aws"}.get(dados.tipo)
+        protocolo = dados.alvo_protocolo or {"servidor": "ssh", "cluster": "kubernetes", "diretorio": "ad", "nuvem": "aws", "rede": "ios"}.get(dados.tipo)
         if dados.tipo == "servidor" and protocolo not in ("ssh", "rdp"):
             raise HTTPException(status_code=422, detail="Servidor entra pelo bastion por SSH ou RDP.")
-        if dados.tipo == "banco" and protocolo not in ("postgres", "mysql"):
-            raise HTTPException(status_code=422, detail="Escolha se o banco é PostgreSQL ou MySQL.")
+        if dados.tipo == "banco" and protocolo not in ("postgres", "mysql", "sqlserver", "oracle"):
+            raise HTTPException(status_code=422, detail="Escolha se o banco é PostgreSQL, MySQL, SQL Server ou Oracle.")
+        if protocolo == "oracle" and not dados.alvo_banco:
+            raise HTTPException(status_code=422, detail="No Oracle, informe o serviço (por exemplo FREEPDB1).")
+        if dados.tipo == "aplicacao" and protocolo != "web":
+            raise HTTPException(status_code=422, detail="Aplicação atrás do bastion é web: informe o endereço dela.")
+        if dados.tipo == "rede" and protocolo != "ios":
+            raise HTTPException(status_code=422, detail="Equipamento de rede, por enquanto, é Cisco IOS ou IOS-XE.")
         if dados.tipo == "cluster" and protocolo != "kubernetes":
             raise HTTPException(status_code=422, detail="Cluster entra pelo bastion pela API do Kubernetes.")
         if dados.tipo == "diretorio" and protocolo != "ad":
             raise HTTPException(status_code=422, detail="Conta de diretório é do Active Directory.")
         if dados.tipo == "nuvem" and protocolo != "aws":
             raise HTTPException(status_code=422, detail="Conta de nuvem, por enquanto, é da AWS.")
-        if dados.tipo not in ("servidor", "banco", "cluster", "diretorio", "nuvem"):
+        if dados.tipo not in ("servidor", "banco", "cluster", "diretorio", "nuvem", "aplicacao", "rede"):
             raise HTTPException(status_code=422, detail="Só servidor, banco e cluster ficam atrás do bastion.")
         if protocolo == "aws" and not dados.alvo_nuvem_conta:
             raise HTTPException(status_code=422, detail="Informe o número da conta da AWS (12 dígitos).")
@@ -322,13 +343,13 @@ def criar_recurso(dados: NovoRecurso, request: Request, sessao=Depends(exige(per
                 linha = con.execute(
                     """INSERT INTO recursos (organizacao_id, tipo, nome, alvo_host, alvo_porta, alvo_usuario, alvo_autenticacao,
                                              alvo_protocolo, alvo_banco, alvo_conferir_certificado, rotacao_dias, rotacionar_apos_uso,
-                                             alvo_porta_winrm, alvo_nuvem_conta, alvo_nuvem_papel, alvo_credencial)
-                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id""",
+                                             alvo_porta_winrm, alvo_nuvem_conta, alvo_nuvem_papel, alvo_credencial, alvo_url)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id""",
                     (sessao["organizacao_id"], dados.tipo, dados.nome.strip(), *alvo, "senha" if segredo else dados.alvo_autenticacao,
-                     protocolo, dados.alvo_banco if protocolo in ("postgres", "mysql") else None, dados.alvo_conferir_certificado,
+                     protocolo, dados.alvo_banco if protocolo in ("postgres", "mysql", "sqlserver", "oracle") else None, dados.alvo_conferir_certificado,
                      dados.rotacao_dias if rotaciona else None, dados.rotacionar_apos_uso and rotaciona, winrm,
                      dados.alvo_nuvem_conta if protocolo == "aws" else None, dados.alvo_nuvem_papel if protocolo == "aws" else None,
-                     dados.alvo_credencial)).fetchone()
+                     dados.alvo_credencial, dados.alvo_url if protocolo == "web" else None)).fetchone()
                 if segredo:
                     # O segredo nasce com o direito de leitura, que as máquinas pedem como qualquer acesso.
                     con.execute("""INSERT INTO direitos (organizacao_id, recurso_id, nome, privilegiado, exige_aprovacao)
@@ -375,7 +396,7 @@ def gravar_credencial(recurso_id: UUID, dados: Credencial, request: Request, ses
     if not request.app.state.cofre:
         raise HTTPException(status_code=503, detail="O cofre não está configurado nesta instalação.")
     with da_organizacao(request, sessao) as con:
-        recurso = con.execute("SELECT tipo, alvo_autenticacao, alvo_protocolo, alvo_credencial FROM recursos WHERE id = %s FOR UPDATE",
+        recurso = con.execute("SELECT tipo, alvo_autenticacao, alvo_protocolo, alvo_credencial, alvo_usuario FROM recursos WHERE id = %s FOR UPDATE",
                               (recurso_id,)).fetchone()
         if not recurso:
             raise HTTPException(status_code=404)
@@ -402,6 +423,12 @@ def gravar_credencial(recurso_id: UUID, dados: Credencial, request: Request, ses
             raise HTTPException(status_code=503, detail="O cofre não respondeu. A senha não foi gravada.") from None
         con.execute("UPDATE recursos SET credencial_gravada_em = now(), alvo_chave_publica = %s WHERE id = %s", (publica, recurso_id))
         auditar(con, request, sessao, "credencial.gravada", "recurso", recurso_id, {"impressao": troca.impressao(publica)} if publica else None)
+    if recurso["alvo_protocolo"] == "web" and request.app.state.bastion:
+        # Quem está com o acesso à aplicação passa a entrar com o login novo.
+        try:
+            request.app.state.bastion.trocar_login_web(str(recurso_id), "Basic " + base64.b64encode(f"{recurso['alvo_usuario']}:{dados.senha}".encode()).decode())
+        except Exception:
+            log.exception("o bastion não recebeu o login novo da aplicação")
     if publica and request.app.state.bastion:
         # O bastion guarda a parte pública da chave que leu do cofre: com a chave nova, ele lê de novo.
         try:

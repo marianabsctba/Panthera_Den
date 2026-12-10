@@ -32,7 +32,7 @@ def _avisar_retirada(con, c, ator, acao, extra):
         """SELECT i.email, r.id AS recurso_id, d.id AS direito_id, r.alvo_protocolo, r.alvo_host, r.alvo_porta, r.alvo_nuvem_papel,
                   r.alvo_conferir_certificado
              FROM identidades i, direitos d JOIN recursos r ON r.id = d.recurso_id
-            WHERE i.id = %s AND d.id = %s AND r.alvo_host IS NOT NULL AND i.email IS NOT NULL AND r.alvo_protocolo <> 'ad'""",
+            WHERE i.id = %s AND d.id = %s AND r.alvo_host IS NOT NULL AND i.email IS NOT NULL AND r.alvo_protocolo NOT IN ('ad', 'sqlserver', 'oracle')""",
         (c["identidade_id"], c["direito_id"])).fetchone()
     if alvo and alvo["alvo_protocolo"] == "aws":
         # Conta da AWS: as sessões temporárias que a pessoa recebeu do papel deixam de valer.
