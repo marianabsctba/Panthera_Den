@@ -20,7 +20,7 @@ import time
 import httpx
 from psycopg.types.json import Jsonb
 
-from den_trabalhador import bastion, cofre, comum, troca, troca_ad, troca_banco, troca_windows
+from den_trabalhador import bastion, cofre, comum, troca, troca_ad, troca_aws, troca_banco, troca_windows
 from den_trabalhador.rotacionador import _explicar as explicar
 
 INTERVALO = 15
@@ -32,6 +32,10 @@ parar = False
 
 
 def destino(recurso):
+    if recurso["alvo_protocolo"] == "aws":
+        # Na AWS, o destino é a conta: vários recursos da mesma conta veem a mesma lista.
+        conta = recurso["alvo_nuvem_conta"]
+        return f"aws://{conta}" if recurso["alvo_host"] == troca_aws.AWS else f"aws://{conta}@{recurso['alvo_host']}:{recurso['alvo_porta']}"
     return f"{recurso['alvo_protocolo']}://{recurso['alvo_host']}:{recurso['alvo_porta']}"
 
 
@@ -182,6 +186,11 @@ def contas_do_destino(recurso, cofre_, portao):
     if protocolo == "ad":
         return troca_ad.contas_privilegiadas(recurso["alvo_host"], recurso["alvo_porta"], recurso["alvo_usuario"], senha,
                                              recurso["alvo_conferir_certificado"])
+    if protocolo == "aws":
+        if not guardado.get("chave_de_acesso"):
+            raise RuntimeError("falta a chave de acesso (AKIA...) no cofre")
+        return troca_aws.contas_privilegiadas(recurso["alvo_host"], recurso["alvo_porta"], guardado["chave_de_acesso"], senha,
+                                              recurso["alvo_conferir_certificado"])
     if protocolo == "rdp" and recurso["alvo_porta_winrm"]:
         return troca_windows.contas_privilegiadas(recurso["alvo_host"], recurso["alvo_porta_winrm"], recurso["alvo_usuario"], senha,
                                                   recurso["alvo_conferir_certificado"])
@@ -196,8 +205,8 @@ def registrar(con, recurso, contas):
     # Gerenciada é a conta de algum recurso da organização no mesmo destino: o Den guarda a credencial dela.
     gerenciadas = {r["alvo_usuario"]: r["id"] for r in con.execute(
         """SELECT id, alvo_usuario FROM recursos WHERE organizacao_id = %s AND alvo_protocolo = %s AND alvo_host = %s AND alvo_porta = %s
-             AND alvo_autenticacao = 'senha'""",
-        (recurso["organizacao_id"], recurso["alvo_protocolo"], recurso["alvo_host"], recurso["alvo_porta"])).fetchall()}
+             AND alvo_autenticacao = 'senha' AND alvo_nuvem_conta IS NOT DISTINCT FROM %s""",
+        (recurso["organizacao_id"], recurso["alvo_protocolo"], recurso["alvo_host"], recurso["alvo_porta"], recurso.get("alvo_nuvem_conta"))).fetchall()}
     novas_privilegiadas = []
     for conta in contas:
         gerenciado_por = gerenciadas.get(conta["login"])
@@ -231,7 +240,7 @@ def agendar(con):
            SELECT r.organizacao_id, r.id, 'agenda', 'Den: descoberta'
              FROM recursos r
             WHERE r.alvo_autenticacao = 'senha' AND r.credencial_gravada_em IS NOT NULL
-              AND (r.alvo_protocolo IN ('ssh', 'postgres', 'mysql', 'kubernetes', 'ad') OR r.alvo_porta_winrm IS NOT NULL)
+              AND (r.alvo_protocolo IN ('ssh', 'postgres', 'mysql', 'kubernetes', 'ad', 'aws') OR r.alvo_porta_winrm IS NOT NULL)
               AND NOT EXISTS (SELECT 1 FROM varreduras v WHERE v.recurso_id = r.id
                                AND (v.estado = 'pendente' OR v.pedida_em > now() - make_interval(hours => %s)))
            ON CONFLICT DO NOTHING RETURNING id""", (HORAS_ENTRE_VARREDURAS,)).fetchall())
@@ -244,7 +253,7 @@ def uma_volta(banco, cofre_, portao):
     while True:
         with banco.connection() as con, con.transaction():
             item = con.execute("""SELECT v.id, v.motivo, r.id AS recurso_id, r.organizacao_id, r.nome, r.alvo_protocolo, r.alvo_host, r.alvo_porta,
-                                         r.alvo_usuario, r.alvo_banco, r.alvo_conferir_certificado, r.alvo_porta_winrm
+                                         r.alvo_usuario, r.alvo_banco, r.alvo_conferir_certificado, r.alvo_porta_winrm, r.alvo_nuvem_conta
                                     FROM varreduras v JOIN recursos r ON r.id = v.recurso_id
                                    WHERE v.estado = 'pendente' ORDER BY v.pedida_em LIMIT 1 FOR UPDATE OF v SKIP LOCKED""").fetchone()
             if not item:

@@ -15,7 +15,7 @@ from den_api.nucleo import auditar, da_organizacao, exige
 
 rotas = APIRouter()
 
-TIPO_DO_PROTOCOLO = {"ssh": "servidor", "rdp": "servidor", "postgres": "banco", "mysql": "banco", "kubernetes": "cluster", "ad": "diretorio"}
+TIPO_DO_PROTOCOLO = {"ssh": "servidor", "rdp": "servidor", "postgres": "banco", "mysql": "banco", "kubernetes": "cluster", "ad": "diretorio", "aws": "nuvem"}
 
 
 class Ignorar(BaseModel):
@@ -53,9 +53,9 @@ def descobrir(recurso_id: UUID, request: Request, sessao=Depends(exige(permissoe
                               (recurso_id,)).fetchone()
         if not recurso:
             raise HTTPException(status_code=404)
-        descobre = recurso["alvo_protocolo"] in ("ssh", "postgres", "mysql", "kubernetes", "ad") or recurso["alvo_porta_winrm"]
+        descobre = recurso["alvo_protocolo"] in ("ssh", "postgres", "mysql", "kubernetes", "ad", "aws") or recurso["alvo_porta_winrm"]
         if not descobre or recurso["alvo_autenticacao"] != "senha":
-            raise HTTPException(status_code=422, detail="O Den descobre contas em servidor Linux, Windows com WinRM, banco, cluster e domínio do AD "
+            raise HTTPException(status_code=422, detail="O Den descobre contas em servidor Linux, Windows com WinRM, banco, cluster, domínio do AD e conta da AWS "
                                                         "com a credencial no cofre.")
         if not recurso["credencial_gravada_em"]:
             raise HTTPException(status_code=422, detail="Grave a credencial no cofre antes: o Den entra com ela para listar as contas.")
@@ -114,18 +114,20 @@ def gerenciar(conta_id: UUID, dados: Gerenciar, request: Request, sessao=Depends
             raise HTTPException(status_code=409, detail="Esta conta já está no cofre.")
         if conta["tipo"] in ("grupo", "papel"):
             raise HTTPException(status_code=422, detail="Grupo e papel sem login não têm senha para guardar: revise quem está neles.")
-        origem = con.execute("""SELECT tipo, alvo_host, alvo_porta, alvo_protocolo, alvo_banco, alvo_conferir_certificado, alvo_porta_winrm, rotaciona
+        origem = con.execute("""SELECT tipo, alvo_host, alvo_porta, alvo_protocolo, alvo_banco, alvo_conferir_certificado, alvo_porta_winrm, rotaciona,
+                                       alvo_nuvem_conta
                                   FROM recursos WHERE id = %s""", (conta["recurso_id"],)).fetchone()
         rotaciona = origem["rotaciona"]
         try:
             with con.transaction():
                 recurso = con.execute(
                     """INSERT INTO recursos (organizacao_id, tipo, nome, alvo_host, alvo_porta, alvo_usuario, alvo_autenticacao, alvo_protocolo,
-                                             alvo_banco, alvo_conferir_certificado, rotacao_dias, rotacionar_apos_uso, alvo_porta_winrm)
-                       VALUES (%s, %s, %s, %s, %s, %s, 'senha', %s, %s, %s, %s, %s, %s) RETURNING id""",
+                                             alvo_banco, alvo_conferir_certificado, rotacao_dias, rotacionar_apos_uso, alvo_porta_winrm,
+                                             alvo_nuvem_conta)
+                       VALUES (%s, %s, %s, %s, %s, %s, 'senha', %s, %s, %s, %s, %s, %s, %s) RETURNING id""",
                     (sessao["organizacao_id"], TIPO_DO_PROTOCOLO[origem["alvo_protocolo"]], dados.nome.strip(), origem["alvo_host"],
                      origem["alvo_porta"], conta["login"], origem["alvo_protocolo"], origem["alvo_banco"], origem["alvo_conferir_certificado"],
-                     30 if rotaciona else None, rotaciona, origem["alvo_porta_winrm"])).fetchone()
+                     30 if rotaciona else None, rotaciona, origem["alvo_porta_winrm"], origem["alvo_nuvem_conta"])).fetchone()
         except psycopg.errors.UniqueViolation:
             raise HTTPException(status_code=409, detail="Já existe um recurso com este nome.") from None
         except psycopg.errors.CheckViolation:

@@ -7,6 +7,7 @@ import { Cabecalho, Carregando, Painel, Privilegiado, SegredoUmaVez, Tabela } fr
 import { PROTOCOLOS, comandoDeEntrada, falta, quando } from "../formato";
 
 interface Servidor { recurso_id: string; nome: string; alvo_usuario: string; protocolo: string; banco: string | null; direito: string; privilegiado: boolean; expira_em: string | null }
+interface SessaoNaAws { chave_de_acesso: string; segredo: string; token: string; expira_em: string; identidade: string; link_do_console: string | null }
 interface Bilhete { usuario: string; vence_em: string; usos: number; porta: number; arquivo_rdp?: string }
 
 /** Entrega um arquivo gerado agora, sem ele passar por nenhum outro lugar. */
@@ -98,6 +99,7 @@ export function Servidores() {
   const [bilhete, setBilhete] = useState<Bilhete | null>(null);
   const [falha, setFalha] = useState<string | null>(null);
   const [aviso, setAviso] = useState<string | null>(null);
+  const [aws, setAws] = useState<SessaoNaAws | null>(null);
   const comando = (s: Servidor) => comandoDeEntrada(s.protocolo, dados!.email, s.recurso_id, s.banco);
   const pedirBilhete = async (s: Servidor) => {
     setFalha(null);
@@ -121,6 +123,17 @@ export function Servidores() {
     baixar(`den-${s.recurso_id.slice(0, 8)}.yaml`, (await r.json()).kubeconfig, "application/yaml");
     setAviso("O kubeconfig foi baixado. Ele traz um certificado só seu, que para de valer quando o acesso vencer ou for revogado. Guarde como guardaria uma senha.");
   };
+  const pedirSessaoNaAws = async (s: Servidor) => {
+    setFalha(null);
+    const r = await enviar(`/api/meus-servidores/${s.recurso_id}/aws`);
+    if (!r.ok) {
+      setFalha(await detalhe(r));
+      return;
+    }
+    setAws(await r.json());
+  };
+  // As variáveis que a AWS CLI e os SDKs leem: colar no terminal e usar.
+  const variaveis = aws && [`export AWS_ACCESS_KEY_ID=${aws.chave_de_acesso}`, `export AWS_SECRET_ACCESS_KEY=${aws.segredo}`, `export AWS_SESSION_TOKEN=${aws.token}`].join("\n");
   return (
     <>
       <Cabecalho titulo="Meus servidores" ajuda="Os servidores, bancos e clusters que você pode acessar agora, e as entradas esperando a sua aprovação. A sessão é gravada." />
@@ -135,6 +148,7 @@ export function Servidores() {
               { titulo: "Como", celula: (s) => <Stack gap={2}><Text size="sm" className="mono">{s.alvo_usuario}</Text><Text size="xs" c="dimmed">{PROTOCOLOS[s.protocolo]}</Text></Stack> },
               { titulo: "Vence", celula: (s) => <Text size="sm">{falta(s.expira_em)}</Text> },
               { titulo: "Para entrar", celula: (s) => (
+                s.protocolo === "aws" ? <Button size="xs" variant="light" onClick={() => pedirSessaoNaAws(s)}>Gerar credenciais temporárias</Button> :
                 <Group gap="xs" wrap="nowrap">
                   <Code className="mono">{comando(s)}</Code>
                   <CopyButton value={comando(s)}>{({ copied, copy }) => <Button size="xs" miw={80} style={{ flexShrink: 0 }} onClick={copy}>{copied ? "Copiado" : "Copiar"}</Button>}</CopyButton>
@@ -149,6 +163,13 @@ export function Servidores() {
           {aviso && <Alert color="pink" variant="light" mt="sm" p="xs" withCloseButton onClose={() => setAviso(null)}><Text size="sm">{aviso}</Text></Alert>}
         </Painel>
       </Stack>
+      <SegredoUmaVez titulo="Credenciais temporárias da AWS" segredo={variaveis || null} aoFechar={() => setAws(null)}
+        explicacao={!aws ? "" : `Sessão de ${aws.identidade}, até ${quando(aws.expira_em)}. Fica no CloudTrail com o seu e-mail, e o Den a nega se o acesso cair antes. Aparece uma vez só.`} />
+      {aws?.link_do_console && (
+        <Alert color="pink" variant="light" mt="sm" p="xs" withCloseButton onClose={() => setAws({ ...aws, link_do_console: null })}>
+          <Text size="sm">Console da AWS com esta sessão: <a href={aws.link_do_console} target="_blank" rel="noreferrer noopener">abrir</a> (o link vale 15 minutos).</Text>
+        </Alert>
+      )}
       <SegredoUmaVez titulo="Bilhete de entrada" segredo={bilhete?.usuario ?? null} aoFechar={() => setBilhete(null)}
         explicacao={!bilhete ? "" : bilhete.arquivo_rdp
           ? `O arquivo .rdp foi baixado com este bilhete dentro: abra-o no cliente de área de trabalho remota. Vale até ${quando(bilhete.vence_em)} e para ${bilhete.usos} conexões, só para você.`

@@ -11,7 +11,7 @@ interface Retirada {
   vezes_revelada: number; fechada_em: string | null; fechada_por: string | null;
 }
 interface Opcao { id: string; nome: string; protocolo: string; alvo_usuario: string }
-interface Revelada { senha: string; usuario: string; endereco: string; vence_em: string }
+interface Revelada { senha: string; usuario: string; endereco: string; vence_em: string; chave_de_acesso?: string }
 
 const ESTADOS: Record<string, [string, string]> = {
   pendente: ["pendente", "Esperando decisão"], em_uso: ["vigente", "Com a pessoa"], negada: ["negado", "Negada"], cancelada: ["cancelado", "Cancelada"],
@@ -37,8 +37,14 @@ function Senha({ revelada, aoFechar }: { revelada: Revelada | null; aoFechar: ()
       {revelada && (
         <Stack>
           <Text size="sm">Conta <b className="mono">{revelada.usuario}</b> em <span className="mono">{revelada.endereco}</span>. A retirada vale por mais {falta(revelada.vence_em)}; quando voltar, o Den troca a senha.</Text>
+          {revelada.chave_de_acesso && (
+            <Group gap="xs" wrap="nowrap">
+              <Code className="mono" style={{ flex: 1, padding: "8px 10px", fontSize: 14 }}>{revelada.chave_de_acesso}</Code>
+              <CopyButton value={revelada.chave_de_acesso}>{({ copied, copy }) => <Button variant={copied ? "default" : "filled"} onClick={copy}>{copied ? "Copiado" : "Copiar chave"}</Button>}</CopyButton>
+            </Group>
+          )}
           <Group gap="xs" wrap="nowrap">
-            <Code className="mono" style={{ flex: 1, padding: "8px 10px", fontSize: 14 }}>{revelada.senha}</Code>
+            <Code className="mono" style={{ flex: 1, padding: "8px 10px", fontSize: 14, wordBreak: "break-all" }}>{revelada.senha}</Code>
             <CopyButton value={revelada.senha}>{({ copied, copy }) => <Button variant={copied ? "default" : "filled"} onClick={copy}>{copied ? "Copiado" : "Copiar"}</Button>}</CopyButton>
           </Group>
           <Text size="xs" c="dimmed">Some da tela em {restam} s.</Text>

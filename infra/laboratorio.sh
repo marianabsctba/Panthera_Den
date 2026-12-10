@@ -29,7 +29,7 @@ trap 'rm -f "$CHAVE_DO_BASTION"' EXIT
 bastion() { curl -fsSk -H @"$CHAVE_DO_BASTION" -H "Content-Type: application/json" "$@"; }
 
 if [ "${1:-}" = "--parar" ]; then
-  docker rm -f den-laboratorio den-lab-postgres den-lab-mysql den-lab-rdp den-lab-k3s den-lab-externos den-lab-estacao den-lab-ad >/dev/null 2>&1 || true
+  docker rm -f den-laboratorio den-lab-postgres den-lab-mysql den-lab-rdp den-lab-k3s den-lab-externos den-lab-estacao den-lab-ad den-lab-nuvem >/dev/null 2>&1 || true
   exit 0
 fi
 
@@ -162,6 +162,17 @@ cat >>"$DESTINO/laboratorio.txt" <<TXT
 Active Directory (Samba): 127.0.0.1   Porta: 10636 (LDAPS)   Domínio: lab.den.test   Conta: den-gerenciada
 Senha do AD: $SENHA_AD
 Senha das outras contas do AD (adm-joana, ana.ops, svc-backup, joao): $OUTRAS_AD
+TXT
+
+# Uma conta da AWS de laboratório (o moto, emulador livre da AWS, com IAM e STS de verdade na autenticação). Ele guarda
+# tudo na memória: a cada partida o cenário volta do zero com chaves novas, que ficam dentro do contêiner.
+docker build -q -t den-lab-nuvem "$(cd "$(dirname "$0")" && pwd)/laboratorio_nuvem" >/dev/null
+docker rm -f den-lab-nuvem >/dev/null 2>&1 || true
+docker run -d --name den-lab-nuvem --restart unless-stopped -p 127.0.0.1:14566:4566 den-lab-nuvem >/dev/null
+cat >>"$DESTINO/laboratorio.txt" <<TXT
+
+AWS (moto): https://127.0.0.1:14566   Conta: 123456789012   Usuário do Den: den-integracao   Papel: den-admin
+Chaves (mudam a cada partida do contêiner): docker exec den-lab-nuvem cat /lab/credenciais.json
 TXT
 
 # A máquina Windows não é um contêiner: infra/laboratorio_windows/criar_vm.ps1 a cria no Hyper-V, no PowerShell como

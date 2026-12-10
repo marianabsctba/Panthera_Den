@@ -133,8 +133,12 @@ def revelar(retirada_id: UUID, request: Request, response: Response, sessao=Depe
         con.execute("UPDATE retiradas SET vezes_revelada = vezes_revelada + 1, revelada_em = now() WHERE id = %s", (retirada_id,))
         auditar(con, request, sessao, "senha.revelada", "retirada", retirada_id,
                 {"recurso": retirada["recurso"], "vez": retirada["vezes_revelada"] + 1})
-    return {"senha": guardado["senha"], "usuario": retirada["alvo_usuario"], "endereco": f"{retirada['alvo_host']}:{retirada['alvo_porta']}",
-            "vence_em": retirada["vence_em"]}
+    resposta = {"senha": guardado["senha"], "usuario": retirada["alvo_usuario"], "endereco": f"{retirada['alvo_host']}:{retirada['alvo_porta']}",
+                "vence_em": retirada["vence_em"]}
+    if guardado.get("chave_de_acesso"):
+        # Conta da AWS: a chave de acesso vai junto da chave secreta (a "senha").
+        resposta["chave_de_acesso"] = guardado["chave_de_acesso"]
+    return resposta
 
 
 def fechar(con, request, sessao, retirada, estado, acao):

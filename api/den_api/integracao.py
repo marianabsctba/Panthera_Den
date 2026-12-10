@@ -3,6 +3,7 @@
 import base64
 import gzip
 import hashlib
+import logging
 import os
 import re
 import secrets
@@ -16,10 +17,12 @@ from pydantic import BaseModel, Field
 
 from den_api import permissoes
 from den_api.nucleo import auditar, da_organizacao, exige
+from den_trabalhador import troca_aws
 
 rotas = APIRouter()
 PREFIXO = "den_"
 PORTA_SSH = 2232
+log = logging.getLogger("den_api")
 PORTAS = {"ssh": PORTA_SSH, "rdp": 13389, "postgres": 55432, "mysql": 33306, "kubernetes": 6443}
 # Bilhete de entrada: o tempo para começar a conexão (a sessão dura o que o acesso durar) e quantas conexões abre.
 MINUTOS_DO_BILHETE = 15
@@ -109,7 +112,7 @@ def verificar(pergunta: Pergunta, request: Request):
 # ------------------------------------------------------------------ sessões do bastion
 
 def _alvos_da_organizacao(con):
-    return {f"den-{r['id']}": r["nome"] for r in con.execute("SELECT id, nome FROM recursos WHERE alvo_host IS NOT NULL AND alvo_protocolo <> 'ad'").fetchall()}
+    return {f"den-{r['id']}": r["nome"] for r in con.execute("SELECT id, nome FROM recursos WHERE alvo_host IS NOT NULL AND alvo_protocolo NOT IN ('ad', 'aws')").fetchall()}
 
 
 def _sessoes_da_organizacao(request, sessao, so_ativas=False):
@@ -219,6 +222,50 @@ def _acesso_vigente(con, sessao, recurso_id):
     if not acesso:
         raise HTTPException(status_code=404, detail="Você não tem acesso liberado a este recurso agora.")
     return acesso
+
+
+@rotas.post("/api/meus-servidores/{recurso_id}/aws")
+def sessao_na_aws(recurso_id: UUID, request: Request, response: Response, sessao=Depends(exige(permissoes.VER_CATALOGO))):
+    """Credenciais temporárias do papel da conta da AWS, para quem tem o acesso agora, pelo tempo que resta dele (no máximo
+    uma hora; a AWS não emite menos de 15 minutos). O e-mail vai como SourceIdentity: o CloudTrail mostra quem foi.
+    Quando o acesso cai, o Den nega as sessões já emitidas. Na AWS de verdade vem também o link que abre a console."""
+    if not request.app.state.cofre_da_retirada:
+        raise HTTPException(status_code=503, detail="O cofre não está configurado nesta instalação.")
+    response.headers["Cache-Control"] = "no-store"
+    with da_organizacao(request, sessao) as con:
+        acesso = _acesso_vigente(con, sessao, recurso_id)
+        if acesso["alvo_protocolo"] != "aws":
+            raise HTTPException(status_code=422, detail="Sessão temporária é de conta da AWS.")
+        recurso = con.execute("SELECT alvo_host, alvo_porta, alvo_nuvem_papel, alvo_conferir_certificado FROM recursos WHERE id = %s",
+                              (recurso_id,)).fetchone()
+        if not recurso["alvo_nuvem_papel"]:
+            raise HTTPException(status_code=422, detail="Esta conta da AWS não tem papel cadastrado: peça a quem administra o catálogo.")
+        segundos = troca_aws.SESSAO_MAXIMA
+        if acesso["expira_em"]:
+            segundos = min(segundos, int((acesso["expira_em"] - datetime.now(UTC)).total_seconds()))
+        try:
+            guardado = request.app.state.cofre_da_retirada.ler(str(sessao["organizacao_id"]), str(recurso_id))
+        except Exception:
+            log.exception("falha ao ler do cofre")
+            raise HTTPException(status_code=503, detail="O cofre não respondeu. Tente de novo em instantes.") from None
+        if not guardado or not guardado.get("chave_de_acesso"):
+            raise HTTPException(status_code=409, detail="A chave da conta da AWS não está no cofre.")
+        try:
+            credenciais = troca_aws.emitir_sessao(recurso["alvo_host"], recurso["alvo_porta"], guardado["chave_de_acesso"], guardado["senha"],
+                                                  recurso["alvo_nuvem_papel"], sessao["email"], segundos, recurso["alvo_conferir_certificado"])
+        except Exception as erro:
+            log.warning("a AWS recusou a sessão: %s", erro)
+            raise HTTPException(status_code=502, detail="A AWS não emitiu a sessão: confira o papel e a confiança dele no usuário do Den.") from None
+        link = None
+        if recurso["alvo_host"] == troca_aws.AWS:
+            try:
+                link = troca_aws.link_do_console(credenciais)
+            except Exception:
+                log.warning("a federação da AWS não devolveu o link da console")
+        auditar(con, request, sessao, "nuvem.sessao_emitida", "recurso", recurso_id,
+                {"recurso": acesso["nome"], "papel": recurso["alvo_nuvem_papel"], "identidade": credenciais["identidade"],
+                 "expira_em": credenciais["expira_em"], "chave_temporaria": credenciais["chave_de_acesso"]})
+    return {**credenciais, "papel": recurso["alvo_nuvem_papel"], "link_do_console": link}
 
 
 def _arquivo_rdp(host, usuario):

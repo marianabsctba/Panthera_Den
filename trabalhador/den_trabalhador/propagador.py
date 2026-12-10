@@ -16,7 +16,7 @@ import time
 import psycopg
 from psycopg.rows import dict_row
 
-from den_trabalhador import autorizacao, bastion, comum, provedor, redes
+from den_trabalhador import autorizacao, bastion, cofre, comum, provedor, redes, troca_aws
 
 LOTE = 100
 ESPERA_MAXIMA = 300
@@ -26,7 +26,7 @@ parar = False
 
 def _pegar(con):
     return con.execute(f"""
-        SELECT id, tipo, chave, dados, tentativas,
+        SELECT id, organizacao_id, tipo, chave, dados, tentativas,
                (SELECT array_agg(rb.rede::text) FROM redes_do_bastion rb WHERE rb.organizacao_id = s.organizacao_id) AS redes
           FROM saida s
          WHERE concluida_em IS NULL AND proxima_em <= now()
@@ -47,6 +47,8 @@ class Destinos:
         # Sem bastion ou conta de serviço configurados, as entregas para eles esperam com erro na fila, sem travar o resto.
         self.bastion = bastion.Bastion.do_env(valores) if valores.get("DEN_BASTION_CHAVE") else None
         self.provedor = provedor.Provedor.do_env(valores) if valores.get("DEN_PROVEDOR_SEGREDO") else None
+        # A revogação na nuvem usa a chave do recurso, lida no cofre pelo login só de leitura (o da descoberta).
+        self.cofre = cofre.Cofre.da_descoberta(valores) if valores.get("DEN_COFRE_DESCOBERTA_SEGREDO") else None
 
 
 def _entregar_ao_motor(motor, itens):
@@ -69,6 +71,16 @@ def _entregar_um(destinos, item):
             destinos.bastion.conceder(d["email"], d["recurso"], d["direito"], d["expira_em"])
         else:
             destinos.bastion.retirar(d["email"], d["recurso"]["id"], d["direito"]["id"])
+    elif tipo == "nuvem.retirar":
+        # Acesso à conta da AWS caiu: as sessões temporárias que a pessoa já recebeu do papel deixam de valer.
+        if not destinos.cofre:
+            raise RuntimeError("cofre não configurado")
+        alvo = d["recurso"]
+        guardado = destinos.cofre.ler(str(item["organizacao_id"]), alvo["id"])
+        if not guardado or not guardado.get("chave_de_acesso"):
+            raise RuntimeError("a chave da conta da AWS não está no cofre")
+        troca_aws.revogar(alvo["host"], alvo["porta"], guardado["chave_de_acesso"], guardado["senha"], alvo["papel"], d["email"],
+                          alvo["conferir_certificado"])
     elif tipo.startswith("provedor."):
         if not destinos.provedor:
             raise RuntimeError("conta de serviço do provedor não configurada")

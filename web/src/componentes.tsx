@@ -126,7 +126,7 @@ export function SegredoUmaVez({ titulo, explicacao, segredo, aoFechar }: { titul
       <Stack>
         <Text size="sm">{explicacao}</Text>
         <Group gap="xs" wrap="nowrap">
-          <Code className="mono" style={{ flex: 1, padding: "8px 10px", fontSize: 14 }}>{segredo}</Code>
+          <Code className="mono" style={{ flex: 1, padding: "8px 10px", fontSize: 14, whiteSpace: "pre-wrap", wordBreak: "break-all" }}>{segredo}</Code>
           <CopyButton value={segredo ?? ""}>
             {({ copied, copy }) => <Button variant={copied ? "default" : "filled"} onClick={copy}>{copied ? "Copiado" : "Copiar"}</Button>}
           </CopyButton>

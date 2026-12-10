@@ -7,14 +7,14 @@ import { PROTOCOLOS, TIPOS_DE_RECURSO, comandoDeEntrada } from "../formato";
 
 export interface Direito { id: string; recurso_id: string; nome: string; privilegiado: boolean; exige_aprovacao: boolean; horas_maximas: number | null; vigentes: number }
 export interface Recurso { id: string; tipo: string; nome: string; criado_em: string; alvo_host: string | null; alvo_porta: number | null; alvo_usuario: string | null; alvo_autenticacao: string;
-  alvo_protocolo: string | null; alvo_banco: string | null; alvo_porta_winrm: number | null; rotaciona: boolean; credencial_gravada_em: string | null;
+  alvo_protocolo: string | null; alvo_banco: string | null; alvo_porta_winrm: number | null; alvo_nuvem_conta: string | null; alvo_nuvem_papel: string | null; rotaciona: boolean; credencial_gravada_em: string | null;
   credencial_trocada_em: string | null; rotacao_dias: number | null; rotacionar_apos_uso: boolean; ultima_troca: string | null; erro_da_ultima_troca: string | null;
   direitos: Direito[] }
 
 // O que pode ficar atrás do bastion, por tipo de recurso, e a porta de costume de cada protocolo.
-const PROTOCOLOS_DO_TIPO: Record<string, string[]> = { servidor: ["ssh", "rdp"], banco: ["postgres", "mysql"], cluster: ["kubernetes"], diretorio: ["ad"] };
-const PORTA_PADRAO: Record<string, number> = { ssh: 22, rdp: 3389, postgres: 5432, mysql: 3306, kubernetes: 6443, ad: 636 };
-const ROTACIONAVEIS = ["ssh", "postgres", "mysql", "ad"];
+const PROTOCOLOS_DO_TIPO: Record<string, string[]> = { servidor: ["ssh", "rdp"], banco: ["postgres", "mysql"], cluster: ["kubernetes"], diretorio: ["ad"], nuvem: ["aws"] };
+const PORTA_PADRAO: Record<string, number> = { ssh: 22, rdp: 3389, postgres: 5432, mysql: 3306, kubernetes: 6443, ad: 636, aws: 443 };
+const ROTACIONAVEIS = ["ssh", "postgres", "mysql", "ad", "aws"];
 
 function NovoRecurso({ aberto, aoFechar, aoCriar }: { aberto: boolean; aoFechar: () => void; aoCriar: () => void }) {
   const [tipo, setTipo] = useState("aplicacao");
@@ -28,12 +28,17 @@ function NovoRecurso({ aberto, aoFechar, aoCriar }: { aberto: boolean; aoFechar:
   const [nomeDoBanco, setNomeDoBanco] = useState("");
   const [conferir, setConferir] = useState(true);
   const [winrm, setWinrm] = useState<number | string>("");
+  const [conta, setConta] = useState("");
+  const [papel, setPapel] = useState("");
   const [diasDeRotacao, setDiasDeRotacao] = useState<number | string>(30);
   const [erro, setErro] = useState<string | null>(null);
   const protocolos = PROTOCOLOS_DO_TIPO[tipo] ?? [];
   // Conta do AD não passa pelo bastion: o Den guarda a senha, troca e retira; o formulário pede sempre o controlador.
   const diretorio = tipo === "diretorio";
-  const comBastion = protocolos.length > 0 && (bastion || diretorio);
+  // Conta da AWS também não passa pelo bastion: a chave do usuário do IAM fica no cofre, e quem tem o acesso recebe sessão temporária do papel.
+  const nuvem = tipo === "nuvem";
+  const foraDoBastion = diretorio || nuvem;
+  const comBastion = protocolos.length > 0 && (bastion || foraDoBastion);
   // Só o SSH entra com a chave do bastion; o resto sempre com a credencial do cofre.
   const pelaChave = protocolo === "ssh" && autenticacao === "chave";
   // Windows: com a porta do WinRM, o Den troca a senha da conta e descobre as contas da máquina.
@@ -46,6 +51,7 @@ function NovoRecurso({ aberto, aoFechar, aoCriar }: { aberto: boolean; aoFechar:
   const mudarTipo = (v: string) => {
     setTipo(v);
     mudarProtocolo(PROTOCOLOS_DO_TIPO[v]?.[0] ?? "ssh");
+    if (v === "nuvem") setHost("amazonaws.com");
   };
   const criar = async () => {
     setErro(null);
@@ -54,7 +60,8 @@ function NovoRecurso({ aberto, aoFechar, aoCriar }: { aberto: boolean; aoFechar:
           alvo_protocolo: protocolo, alvo_banco: tipo === "banco" && nomeDoBanco.trim() ? nomeDoBanco.trim() : null,
           alvo_conferir_certificado: protocolo === "ssh" || conferir, rotacao_dias: Number(diasDeRotacao) || null,
           alvo_porta_winrm: comWinrm ? Number(winrm) : null } : {};
-    if (diretorio) Object.assign(alvo, { alvo_autenticacao: "senha" });
+    if (foraDoBastion) Object.assign(alvo, { alvo_autenticacao: "senha" });
+    if (nuvem) Object.assign(alvo, { alvo_nuvem_conta: conta.trim(), alvo_nuvem_papel: papel.trim() || null });
     const r = await enviar("/api/recursos", { tipo, nome, ...alvo });
     if (!r.ok) {
       setErro(await detalhe(r));
@@ -69,6 +76,7 @@ function NovoRecurso({ aberto, aoFechar, aoCriar }: { aberto: boolean; aoFechar:
     cluster: "kubectl com certificado só da pessoa, cada chamada à API gravada, liberado só pelo tempo aprovado",
   };
   const doDiretorio = "A senha da conta fica no cofre. O Den a troca sozinho pela própria conta, por LDAPS (sem administrador do domínio), a cada tantos dias e depois de cada retirada, e descobre as contas privilegiadas do domínio.";
+  const daNuvem = "A chave de acesso de um usuário do IAM fica no cofre, e o Den a troca sozinho pela própria chave. Com um papel, quem tem o acesso aprovado recebe credenciais temporárias dele (até 1 hora, com o e-mail no CloudTrail), negadas quando o acesso cai. O Den também lista quem é administrador na conta.";
   const credencial: Record<string, string> = {
     rdp: "A senha do Windows fica no cofre e o bastion entra com ela: quem acessa não a conhece. Com a porta do WinRM, o Den a troca sozinho pela própria conta e descobre as contas privilegiadas da máquina.",
     kubernetes: "O token da conta de serviço fica no cofre e o bastion fala com o cluster usando ele. Cada pessoa recebe um certificado próprio, revogado quando o acesso cai.",
@@ -81,7 +89,7 @@ function NovoRecurso({ aberto, aoFechar, aoCriar }: { aberto: boolean; aoFechar:
         <TextInput label="Nome" placeholder="ERP, banco de vendas, cluster de produção" value={nome} onChange={(e) => setNome(e.currentTarget.value)} required />
         {protocolos.length > 0 && (
           <>
-            {diretorio ? <Text size="xs" c="dimmed">{doDiretorio}</Text>
+            {foraDoBastion ? <Text size="xs" c="dimmed">{nuvem ? daNuvem : doDiretorio}</Text>
               : <Switch label="Acesso pelo bastion" checked={bastion} onChange={(e) => setBastion(e.currentTarget.checked)} description={descricao[tipo]} />}
             {bastion && protocolos.length > 1 && (
               <SegmentedControl value={protocolo} onChange={mudarProtocolo} data={protocolos.map((p) => ({ value: p, label: PROTOCOLOS[p] }))} />
@@ -91,10 +99,18 @@ function NovoRecurso({ aberto, aoFechar, aoCriar }: { aberto: boolean; aoFechar:
             )}
             {comBastion && (
               <Group grow align="flex-start">
-                <TextInput label={diretorio ? "Controlador de domínio" : "Endereço"} placeholder={diretorio ? "dc01.empresa.local" : tipo === "cluster" ? "api.cluster.interno" : "10.0.0.12"} value={host} onChange={(e) => setHost(e.currentTarget.value)} required />
+                <TextInput label={diretorio ? "Controlador de domínio" : nuvem ? "Endereço da API" : "Endereço"} description={nuvem ? "amazonaws.com para a AWS" : undefined}
+                  placeholder={diretorio ? "dc01.empresa.local" : tipo === "cluster" ? "api.cluster.interno" : "10.0.0.12"} value={host} onChange={(e) => setHost(e.currentTarget.value)} required />
                 <NumberInput label="Porta" min={1} max={65535} value={porta} onChange={setPorta} />
-                <TextInput label={tipo === "cluster" ? "Conta de serviço" : diretorio ? "Conta" : "Usuário"} placeholder={{ banco: "dba", cluster: "den-admin", diretorio: "svc-backup" }[tipo] ?? "admin"}
+                <TextInput label={tipo === "cluster" ? "Conta de serviço" : diretorio ? "Conta" : nuvem ? "Usuário do IAM" : "Usuário"} placeholder={{ banco: "dba", cluster: "den-admin", diretorio: "svc-backup", nuvem: "den-integracao" }[tipo] ?? "admin"}
                   value={usuario} onChange={(e) => setUsuario(e.currentTarget.value)} required />
+              </Group>
+            )}
+            {nuvem && (
+              <Group grow align="flex-start">
+                <TextInput label="Conta da AWS" placeholder="123456789012" value={conta} onChange={(e) => setConta(e.currentTarget.value)} required />
+                <TextInput label="Papel emprestado (opcional)" placeholder="arn:aws:iam::123456789012:role/admin" value={papel} onChange={(e) => setPapel(e.currentTarget.value)}
+                  description="Confia no usuário do Den (sts:AssumeRole e sts:SetSourceIdentity)" />
               </Group>
             )}
             {bastion && protocolo === "ssh" && (
@@ -113,7 +129,7 @@ function NovoRecurso({ aberto, aoFechar, aoCriar }: { aberto: boolean; aoFechar:
                 description="Vazio: a senha fica no cofre e a troca é manual. Com a porta, o Den troca a senha e lista as contas da máquina." />
             )}
             {comBastion && !pelaChave && rotaciona && (
-              <NumberInput label="Trocar a senha a cada (dias)" description="Além disso, ela é trocada depois de cada uso." min={1} max={365}
+              <NumberInput label={nuvem ? "Trocar a chave a cada (dias)" : "Trocar a senha a cada (dias)"} description="Além disso, ela é trocada depois de cada uso." min={1} max={365}
                 value={diasDeRotacao} onChange={setDiasDeRotacao} />
             )}
             {comBastion && protocolo !== "ssh" && (
@@ -200,7 +216,7 @@ function SenhaDoServidor({ recurso, gerir, aoGravar, aoMudar }: { recurso: Recur
     <Stack gap={4} mb="xs">
       <Group gap="xs">
         <Text size="xs" c="dimmed">
-          {recurso.alvo_protocolo === "kubernetes" ? "Token" : "Senha"} no cofre, {recurso.credencial_trocada_em ? "trocada" : "gravada"} em <Data valor={ultima} />.{" "}
+          {recurso.alvo_protocolo === "kubernetes" ? "Token" : recurso.alvo_protocolo === "aws" ? "Chave" : "Senha"} no cofre, {recurso.credencial_trocada_em ? "trocada" : "gravada"} em <Data valor={ultima} />.{" "}
           {!rotaciona ? "Troca manual: troque no destino e grave a nova aqui."
             : <>{recurso.rotacao_dias ? `Troca a cada ${recurso.rotacao_dias} dias` : "Sem troca por prazo"}{recurso.rotacionar_apos_uso ? " e depois de cada uso." : "."}</>}
         </Text>
@@ -242,12 +258,15 @@ function SenhaDoServidor({ recurso, gerir, aoGravar, aoMudar }: { recurso: Recur
 /** A senha vai do formulário direto para o cofre: o campo se apaga ao gravar e a tela nunca a recebe de volta. */
 function SenhaNoCofre({ recurso, aoFechar, aoGravar }: { recurso: Recurso | null; aoFechar: () => void; aoGravar: () => void }) {
   const [senha, setSenha] = useState("");
+  const [chave, setChave] = useState("");
   const [erro, setErro] = useState<string | null>(null);
-  const fechar = () => { setSenha(""); setErro(null); aoFechar(); };
+  const aws = recurso?.alvo_protocolo === "aws";
+  const fechar = () => { setSenha(""); setChave(""); setErro(null); aoFechar(); };
   const gravar = async () => {
     setErro(null);
-    const r = await pedir(`/api/recursos/${recurso!.id}/credencial`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ senha }) });
+    const r = await pedir(`/api/recursos/${recurso!.id}/credencial`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(aws ? { senha, chave_de_acesso: chave.trim() } : { senha }) });
     setSenha("");
+    setChave("");
     if (!r.ok) {
       setErro(await detalhe(r));
       return;
@@ -257,12 +276,14 @@ function SenhaNoCofre({ recurso, aoFechar, aoGravar }: { recurso: Recurso | null
   return (
     <Modal opened={!!recurso} onClose={fechar} title={`Senha de ${recurso?.alvo_usuario ?? ""} em ${recurso?.nome ?? ""}`}>
       <Stack>
-        <Text size="sm">A senha vai para o cofre. Quem tiver o acesso aprovado entra pelo bastion sem conhecê-la.</Text>
-        <PasswordInput label={{ banco: "Senha do banco", cluster: "Token da conta de serviço" }[recurso?.tipo ?? ""] ?? "Senha do servidor"} value={senha} onChange={(e) => setSenha(e.currentTarget.value)} autoComplete="new-password" required />
+        <Text size="sm">{aws ? "A chave vai para o cofre. Quem tiver o acesso aprovado recebe só credenciais temporárias do papel."
+          : "A senha vai para o cofre. Quem tiver o acesso aprovado entra pelo bastion sem conhecê-la."}</Text>
+        {aws && <TextInput label="Chave de acesso" placeholder="AKIA..." value={chave} onChange={(e) => setChave(e.currentTarget.value)} autoComplete="off" required />}
+        <PasswordInput label={{ banco: "Senha do banco", cluster: "Token da conta de serviço", nuvem: "Chave secreta" }[recurso?.tipo ?? ""] ?? "Senha do servidor"} value={senha} onChange={(e) => setSenha(e.currentTarget.value)} autoComplete="new-password" required />
         {erro && <Alert color="red" variant="light" p="xs"><Text size="sm">{erro}</Text></Alert>}
         <Group justify="flex-end">
           <Button variant="subtle" color="gray" onClick={fechar}>Cancelar</Button>
-          <Button variant="filled" disabled={!senha} onClick={gravar}>Gravar no cofre</Button>
+          <Button variant="filled" disabled={!senha || (aws && !chave)} onClick={gravar}>Gravar no cofre</Button>
         </Group>
       </Stack>
     </Modal>

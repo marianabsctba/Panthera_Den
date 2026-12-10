@@ -20,7 +20,7 @@ import time
 import paramiko
 from psycopg.types.json import Jsonb
 
-from den_trabalhador import bastion, cofre, comum, troca, troca_ad, troca_banco, troca_windows
+from den_trabalhador import bastion, cofre, comum, troca, troca_ad, troca_aws, troca_banco, troca_windows
 
 INTERVALO = 10
 TENTATIVAS = 5
@@ -64,14 +64,40 @@ def _auditar(con, item, acao, dados):
 def _explicar(erro):
     """O motivo da falha como a pessoa da console entende, com o que fazer."""
     if (isinstance(erro, paramiko.AuthenticationException) or troca_banco.senha_recusada(erro) or troca_ad.senha_recusada(erro)
-            or troca_windows.senha_recusada(erro)):
+            or troca_windows.senha_recusada(erro) or troca_aws.senha_recusada(erro)):
         return "a senha do cofre não abre o servidor: grave a senha certa no cofre"
     if isinstance(erro, troca.ServidorDesconhecido):
         return "a chave do servidor mudou ou não é a que o bastion conhece: confira o servidor antes de trocar"
-    if isinstance(erro, (TimeoutError, OSError, paramiko.SSHException, troca_banco.psycopg.OperationalError,
-                         troca_banco.pymysql.err.OperationalError)) or troca_ad.erro_de_rede(erro) or troca_windows.erro_de_rede(erro):
+    if (isinstance(erro, (TimeoutError, OSError, paramiko.SSHException, troca_banco.psycopg.OperationalError,
+                         troca_banco.pymysql.err.OperationalError)) or troca_ad.erro_de_rede(erro) or troca_windows.erro_de_rede(erro)
+            or troca_aws.erro_de_rede(erro)):
         return f"não foi possível falar com o servidor: {erro}"[:400]
     return str(erro)[:400]
+
+
+def _trocar_na_aws(item, guardado, cofre_, org, recurso):
+    """Na AWS a chave nova nasce lá, não aqui: o IAM cria, o Den guarda como "em troca", confere que entra e apaga a velha
+    com a nova. Se cair no meio, a próxima volta adota a "em troca" que entra, e a sobra no IAM sai na troca seguinte."""
+    host, porta, usuario, conferir = item["alvo_host"], item["alvo_porta"], item["alvo_usuario"], item["alvo_conferir_certificado"]
+    chave, segredo = guardado.get("chave_de_acesso"), guardado["senha"]
+    if not chave:
+        return "falta a chave de acesso (AKIA...) no cofre: grave a credencial de novo, com a chave e o segredo"
+    if guardado.get("chave_em_troca"):
+        try:
+            troca_aws.quem_sou(host, porta, guardado["chave_em_troca"], guardado["senha_em_troca"], conferir)
+            chave, segredo = guardado["chave_em_troca"], guardado["senha_em_troca"]
+        except Exception:
+            pass
+        cofre_.guardar(org, recurso, segredo, chave_de_acesso=chave)
+
+    def ao_criar(nova_chave, novo_segredo):
+        cofre_.guardar(org, recurso, segredo, chave_de_acesso=chave, senha_em_troca=novo_segredo, chave_em_troca=nova_chave)
+    try:
+        nova_chave, novo_segredo = troca_aws.trocar_chave(host, porta, usuario, chave, segredo, conferir, ao_criar)
+    except Exception as erro:
+        return _explicar(erro)
+    cofre_.guardar(org, recurso, novo_segredo, chave_de_acesso=nova_chave)
+    return None
 
 
 def executar(item, cofre_, portao):
@@ -80,6 +106,8 @@ def executar(item, cofre_, portao):
     guardado = cofre_.ler(org, recurso)
     if not guardado or not guardado.get("senha"):
         return "não há senha gravada no cofre para este servidor"
+    if item["alvo_protocolo"] == "aws":
+        return _trocar_na_aws(item, guardado, cofre_, org, recurso)
     destino = (item["alvo_host"], item["alvo_porta"], item["alvo_usuario"])
     if item["alvo_protocolo"] == "ssh":
         conhecidas = troca.chaves_conhecidas(portao._pedir("GET", "/ssh/known-hosts").json(), item["alvo_host"], item["alvo_porta"])
