@@ -7,7 +7,7 @@ import { falta, numero } from "../formato";
 
 interface Politica { modo: string; excecoes: string[]; minutos_padrao: number; mudada_por: string | null; mudada_em: string | null }
 interface Estacao {
-  id: string; nome: string; sistema: string | null; versao_do_agente: string | null; modo: string | null; modo_efetivo: string; contato_em: string | null;
+  id: string; nome: string; plataforma: string; sistema: string | null; versao_do_agente: string | null; modo: string | null; modo_efetivo: string; contato_em: string | null;
   em_contato: boolean; administradores: string[]; removidos: string[]; erro: string | null; negados_24h: number;
 }
 interface Regra { id: string; nome: string; comando: string; usuarios: string[]; estacoes: string; acao: string; subprocessos: boolean; ativa: boolean; abre_shell: boolean }
@@ -42,9 +42,12 @@ function Instalar({ aberto, aoFechar, chaves, recarregar }: { aberto: boolean; a
   const [dias, setDias] = useState<number | string>(7);
   const [chave, setChave] = useState<string | null>(null);
   const [erro, setErro] = useState<string | null>(null);
+  const [plataforma, setPlataforma] = useState("linux");
   useEffect(() => { if (!aberto) { setChave(null); setNome(""); setErro(null); } }, [aberto]);
   const endereco = window.location.origin;
-  const comando = chave ? `curl -fsSL ${endereco}/api/v1/epm/agente -o /usr/local/sbin/den-agente && sudo python3 /usr/local/sbin/den-agente instalar --den ${endereco} --chave ${chave}` : "";
+  const comando = !chave ? "" : plataforma === "windows"
+    ? `Invoke-WebRequest ${endereco}/api/v1/epm/agente.ps1 -UseBasicParsing -OutFile den-agente.ps1; powershell -ExecutionPolicy Bypass -File .\\den-agente.ps1 instalar -Endereco ${endereco} -Chave ${chave}`
+    : `sudo mkdir -p /usr/local/sbin && sudo curl -fsSL ${endereco}/api/v1/epm/agente -o /usr/local/sbin/den-agente && sudo python3 /usr/local/sbin/den-agente instalar --den ${endereco} --chave ${chave}`;
   const criar = async () => {
     const r = await enviar("/api/epm/chaves", { nome, dias: Number(dias) });
     if (!r.ok) return setErro(await detalhe(r));
@@ -58,7 +61,13 @@ function Instalar({ aberto, aoFechar, chaves, recarregar }: { aberto: boolean; a
   return (
     <Modal opened={aberto} onClose={aoFechar} title="Instalar o agente" size="xl" closeOnClickOutside={!chave}>
       <Stack>
-        <Text size="sm">O agente roda em máquinas Linux com Python 3.9 ou mais novo e um sudo recente, que grave o log em JSON (o do Debian 13 e o do Ubuntu 24.04, por exemplo). Ele se registra com uma chave de instalação, que serve para quantas máquinas forem até vencer, e depois fica com uma credencial só dele.</Text>
+        <Text size="sm">O agente se registra com uma chave de instalação, que serve para quantas máquinas forem até vencer, e depois fica com uma credencial só dele.</Text>
+        <SegmentedControl value={plataforma} onChange={setPlataforma} data={[{ value: "linux", label: "Linux" }, { value: "macos", label: "macOS" }, { value: "windows", label: "Windows" }]} />
+        <Text size="xs" c="dimmed">{plataforma === "linux"
+          ? "Python 3.9 ou mais novo e um sudo que grave o log em JSON (o do Debian 13 e o do Ubuntu 24.04, por exemplo). O agente escreve o sudo a partir das regras daqui."
+          : plataforma === "macos"
+            ? "O mesmo agente do Linux, com o grupo admin, o launchd e o sudo do macOS (precisa do Python 3 das ferramentas de linha de comando). Ainda sem teste numa máquina macOS de verdade."
+            : "Windows 10, 11 ou Server 2016 em diante, com o PowerShell que já vem nele. O agente tira do grupo Administradores quem não é exceção, e cada conta roda o que a regra libera com o den-elevar, como administrador, sem janela (para instalar, mexer em serviço, rodar uma ferramenta)."}</Text>
         {!chave ? (
           <>
             <Group grow align="flex-end">
@@ -70,12 +79,12 @@ function Instalar({ aberto, aoFechar, chaves, recarregar }: { aberto: boolean; a
           </>
         ) : (
           <>
-            <Text size="sm">Rode como root em cada máquina. A chave aparece só agora: guarde junto com a imagem ou a automação que instala as máquinas.</Text>
+            <Text size="sm">{plataforma === "windows" ? "Rode no PowerShell como administrador, em cada máquina." : "Rode como root em cada máquina."} A chave aparece só agora: guarde junto com a imagem ou a automação que instala as máquinas.</Text>
             <Group gap="xs" wrap="nowrap" align="flex-start">
               <Code block className="mono" style={{ flex: 1, whiteSpace: "pre-wrap", wordBreak: "break-all" }}>{comando}</Code>
               <CopyButton value={comando}>{({ copied, copy }) => <Button variant={copied ? "default" : "filled"} onClick={copy}>{copied ? "Copiado" : "Copiar"}</Button>}</CopyButton>
             </Group>
-            <Text size="xs" c="dimmed">Se o Den usa um certificado de autoridade própria, acrescente --ca com o caminho dele. A máquina começa no modo da organização.</Text>
+            <Text size="xs" c="dimmed">Se o Den usa um certificado de autoridade própria, acrescente {plataforma === "windows" ? "-Autoridade" : "--ca"} com o caminho dele. A máquina começa no modo da organização.</Text>
           </>
         )}
         {chaves.length > 0 && (
@@ -114,8 +123,8 @@ function NovaRegra({ aberto, aoFechar, aoCriar }: { aberto: boolean; aoFechar: (
           data={[{ value: "elevar", label: "Elevar sem pedir" }, { value: "negar", label: "Proibir (nem pedido aceita)" }]} />
         <TextInput label="Nome" placeholder="reiniciar o nginx" {...campo("nome")} />
         <TextInput label="Comando" className="mono" placeholder="/usr/bin/systemctl restart nginx"
-          description="Caminho completo do programa. Sem argumentos, vale só sem argumentos; * e ? servem onde qualquer valor serve." {...campo("comando")} />
-        <TagsInput label="Para quem" placeholder="conta Linux, %grupo ou *" value={usuarios} onChange={setUsuarios} />
+          description="Caminho completo do programa (no Windows, o .exe: C:\Windows\System32\sc.exe stop Spooler). Sem argumentos, vale só sem argumentos; * serve onde qualquer valor serve. A regra vale nas máquinas do mesmo sistema." {...campo("comando")} />
+        <TagsInput label="Para quem" placeholder="conta (joao ou EMPRESA\joao), %grupo ou *" value={usuarios} onChange={setUsuarios} />
         <TextInput label="Em quais máquinas" description="O nome da máquina, ou parte dele com * (web-*, por exemplo)." {...campo("estacoes")} />
         {campos.acao === "elevar" && (
           <Switch label="O comando precisa abrir outros programas" description="Desligado, o sudo impede o comando de rodar outro programa (o editor que abre um shell, por exemplo)."
@@ -174,7 +183,7 @@ export function Elevacao() {
 
   return (
     <>
-      <Cabecalho titulo="Privilégio nas máquinas" ajuda="O agente do Den roda em cada máquina Linux: tira o sudo permanente de quem não precisa, deixa valer só as regras de elevação daqui e manda ao Den cada uso do sudo, permitido ou negado. O que a regra não cobre a pessoa pede pela própria máquina, com o den-elevar, e alguém aprova aqui, só para aquele comando e por tempo contado.">
+      <Cabecalho titulo="Privilégio nas máquinas" ajuda="O agente do Den roda em cada máquina Linux, macOS e Windows: tira o sudo (ou o grupo Administradores) permanente de quem não precisa, deixa valer só as regras de elevação daqui e manda ao Den cada uso, permitido ou negado. O que a regra não cobre a pessoa pede pela própria máquina, com o den-elevar, e alguém aprova aqui, só para aquele comando e por tempo contado.">
         {gerir && <Button variant="default" onClick={() => setInstalando(true)}>Instalar o agente</Button>}
         {gerir && <Button variant="filled" onClick={() => setCriandoRegra(true)}>Nova regra</Button>}
       </Cabecalho>
@@ -202,7 +211,7 @@ export function Elevacao() {
 
         <Painel titulo="Máquinas">
           <Tabela linhas={dados.estacoes} chave={(e) => e.id} vazio="Nenhuma máquina com o agente ainda. Comece por Instalar o agente." colunas={[
-            { titulo: "Máquina", celula: (e) => <Stack gap={2}><Text size="sm">{e.nome}</Text><Text size="xs" c="dimmed">{e.sistema ?? "Linux"}{e.versao_do_agente ? `, agente ${e.versao_do_agente}` : ""}</Text></Stack> },
+            { titulo: "Máquina", celula: (e) => <Stack gap={2}><Text size="sm">{e.nome}</Text><Text size="xs" c="dimmed">{e.sistema ?? ({ linux: "Linux", macos: "macOS", windows: "Windows" } as Record<string, string>)[e.plataforma] ?? e.plataforma}{e.versao_do_agente ? `, agente ${e.versao_do_agente}` : ""}</Text></Stack> },
             { titulo: "Contato", celula: (e) => e.em_contato ? <Text size="xs" c="green.4" style={{ whiteSpace: "nowrap" }}>● em contato</Text>
               : <Stack gap={2}><Text size="xs" c="orange.4" style={{ whiteSpace: "nowrap" }}>◆ sem contato</Text><Data valor={e.contato_em} /></Stack> },
             { titulo: "Modo", celula: (e) => gerir ? (
@@ -226,7 +235,7 @@ export function Elevacao() {
 
         <Painel titulo="Política da organização">
           <Stack gap="sm">
-            <Text size="sm">No modo <b>observar</b>, o agente só conta quem tem sudo permanente e o que foi usado. No modo <b>aplicar</b>, tira dos grupos sudo, wheel e admin quem não é exceção, e o sudo passa a valer só pelas regras e pelos pedidos aprovados. Comece observando, e passe para aplicar quando as regras cobrirem o dia a dia.</Text>
+            <Text size="sm">No modo <b>observar</b>, o agente só conta quem tem sudo permanente e o que foi usado. No modo <b>aplicar</b>, tira dos grupos sudo, wheel e admin (no Windows, do Administradores) quem não é exceção, e a elevação passa a valer só pelas regras e pelos pedidos aprovados. O Administrator embutido e os grupos do domínio ficam. Comece observando, e passe para aplicar quando as regras cobrirem o dia a dia.</Text>
             <Group align="flex-end" wrap="wrap">
               <SegmentedControl value={politica.modo} onChange={(v) => setPolitica({ ...politica, modo: v })} data={MODOS} disabled={!gerir} />
               <TagsInput w={320} label="Contas de exceção" description="mantêm o sudo de sempre (emergência, automação)" value={politica.excecoes}

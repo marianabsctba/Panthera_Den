@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Agente do Panthera Den: privilégio mínimo na máquina Linux (EPM).
+"""Agente do Panthera Den: privilégio mínimo na máquina Linux ou macOS (EPM). O Windows tem o seu: den-agente.ps1.
 
     den-agente instalar --den https://den.empresa --chave den_inst_...   registra a máquina e liga o agente
     den-agente rodar                                                     o serviço (o systemd chama este)
@@ -10,6 +10,10 @@
 A cada volta, o agente busca no Den a política da máquina e escreve o sudo a partir dela (conferido pelo visudo antes de
 entrar). No modo aplicar, tira dos grupos sudo, wheel e admin quem não é exceção, e guarda de quem tirou para devolver.
 Cada uso do sudo, permitido ou negado, vai para o Den, que guarda e põe na auditoria.
+
+No macOS: o grupo de administrador é o admin (mudado pelo dseditgroup), o serviço é do launchd e quem pede é lido do
+socket pelo LOCAL_PEERCRED. O sudo do macOS lê o /etc/sudoers.d e precisa gravar o log em JSON (sudo 1.9.4 ou mais novo).
+Escrito pela documentação da Apple e do sudo, ainda sem teste numa máquina macOS de verdade.
 
 Só usa a biblioteca padrão do Python 3.9 ou mais novo. Pede um sudo que grave o log em JSON (testado no 1.9.16, do Debian 13); se o visudo recusar, o erro aparece na console.
 """
@@ -35,16 +39,19 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-VERSAO = "1.0"
+VERSAO = "1.1"
+MACOS = sys.platform == "darwin"
 CONFIG = "/etc/den-agente/agente.json"
 ESTADO = "/var/lib/den-agente/estado.json"
 LOG_DO_SUDO = "/var/log/den-agente/sudo.log"
 SUDOERS = "/etc/sudoers.d/zz-den-agente"
-SOCKET = "/run/den-agente.sock"
+SOCKET = "/var/run/den-agente.sock" if MACOS else "/run/den-agente.sock"
 INSTALADO = "/usr/local/sbin/den-agente"
 ELEVAR = "/usr/local/bin/den-elevar"
 UNIDADE = "/etc/systemd/system/den-agente.service"
-GRUPOS_DE_ADMINISTRADOR = ("sudo", "wheel", "admin")
+# No macOS, o wheel só tem o root; quem administra a máquina está no admin.
+GRUPOS_DE_ADMINISTRADOR = ("admin",) if MACOS else ("sudo", "wheel", "admin")
+LAUNCHD = "/Library/LaunchDaemons/com.pantheraden.agente.plist"
 
 # As mesmas conferências do Den, de novo aqui: o que entra no sudo passa pelas duas.
 USUARIO = re.compile(r"^[a-z_][a-z0-9_.-]{0,31}$")
@@ -73,6 +80,13 @@ def ler_json(caminho, padrao):
 
 
 def sistema():
+    if MACOS:
+        try:
+            nome = subprocess.run(["sw_vers", "-productName"], capture_output=True, text=True).stdout.strip()
+            versao = subprocess.run(["sw_vers", "-productVersion"], capture_output=True, text=True).stdout.strip()
+            return f"{nome or 'macOS'} {versao}".strip()[:200]
+        except OSError:
+            return "macOS"
     dados = {}
     try:
         with open("/etc/os-release", encoding="utf-8") as f:
@@ -228,6 +242,9 @@ def administradores():
 
 
 def mudar_grupo(usuario, grupo, entrar):
+    if MACOS:
+        comando = ["dseditgroup", "-o", "edit", "-a" if entrar else "-d", usuario, "-t", "user", grupo]
+        return subprocess.run(comando, capture_output=True).returncode == 0
     comando = ["gpasswd", "-a" if entrar else "-d", usuario, grupo]
     if not shutil.which("gpasswd"):
         comando = ["adduser", usuario, grupo] if entrar else ["deluser", usuario, grupo]
@@ -341,7 +358,7 @@ class Agente:
         """Quem pede é a conta que abriu a conexão (SO_PEERCRED), não o que ela escreve."""
         with conexao:
             conexao.settimeout(30)
-            _, uid, gid = struct.unpack("3i", conexao.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
+            uid, gid = conta_do_outro_lado(conexao)
             dados = b""
             while not dados.endswith(b"\n") and len(dados) < 16384:
                 parte = conexao.recv(4096)
@@ -477,6 +494,19 @@ class Agente:
             self.acordar.clear()
 
 
+def conta_do_outro_lado(conexao):
+    """A conta (uid, gid) do processo que abriu a conexão, dita pelo sistema."""
+    if MACOS:
+        # struct xucred: versão, uid, quantos grupos (short) e os grupos; o primeiro é o grupo principal.
+        # SOL_LOCAL = 0 e LOCAL_PEERCRED = 1, de <sys/un.h>.
+        formato = "IIh2x16I"
+        dados = conexao.getsockopt(0, 1, struct.calcsize(formato))
+        _, uid, _, gid, *_ = struct.unpack(formato, dados)
+        return uid, gid
+    _, uid, gid = struct.unpack("3i", conexao.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
+    return uid, gid
+
+
 def _existe_grupo(gid):
     try:
         grp.getgrgid(gid)
@@ -499,7 +529,8 @@ def instalar(args):
     # Reinstalar na mesma máquina: a credencial de agora prova que é ela, e o Den troca o registro sem recusar o nome.
     atual = ler_json(CONFIG, {}).get("credencial")
     codigo, corpo = Den(config).chamar("POST", "/api/v1/epm/registrar", {"chave": args.chave, "nome": nome, "sistema": sistema(), "versao": VERSAO,
-                                                                        "credencial_atual": atual}, autenticado=False)
+                                                                        "credencial_atual": atual, "plataforma": "macos" if MACOS else "linux"},
+                                       autenticado=False)
     if codigo != 201:
         sys.exit(f"O Den recusou o registro: {corpo.get('detail')}")
     config.update(credencial=corpo["credencial"], estacao_id=corpo["estacao_id"], nome=nome)
@@ -509,13 +540,31 @@ def instalar(args):
     estado.update(fila=[], **fim_do_ultimo_bloco())
     escrever(ESTADO, json.dumps(estado))
     proprio = os.path.realpath(__file__)
+    os.makedirs(os.path.dirname(INSTALADO), exist_ok=True)
+    os.makedirs(os.path.dirname(ELEVAR), exist_ok=True)
     if proprio != INSTALADO:
         shutil.copyfile(proprio, INSTALADO)
     os.chmod(INSTALADO, 0o755)
     if os.path.lexists(ELEVAR):
         os.unlink(ELEVAR)
     os.symlink(INSTALADO, ELEVAR)
-    if not args.sem_servico and os.path.isdir("/run/systemd/system"):
+    if not args.sem_servico and MACOS:
+        escrever(LAUNCHD, f"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.pantheraden.agente</string>
+  <key>ProgramArguments</key><array><string>{sys.executable}</string><string>{INSTALADO}</string><string>rodar</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardErrorPath</key><string>/var/log/den-agente/agente.log</string>
+</dict>
+</plist>
+""", 0o644)
+        os.makedirs("/var/log/den-agente", mode=0o700, exist_ok=True)
+        subprocess.run(["launchctl", "bootout", "system/com.pantheraden.agente"], capture_output=True)
+        subprocess.run(["launchctl", "bootstrap", "system", LAUNCHD], check=True)
+    elif not args.sem_servico and os.path.isdir("/run/systemd/system"):
         escrever(UNIDADE, f"""[Unit]
 Description=Agente do Panthera Den (privilégio mínimo)
 After=network-online.target
@@ -544,6 +593,9 @@ def desinstalar(_):
     if os.path.exists(UNIDADE):
         subprocess.run(["systemctl", "disable", "--now", "den-agente"])
         os.unlink(UNIDADE)
+    if os.path.exists(LAUNCHD):
+        subprocess.run(["launchctl", "bootout", "system/com.pantheraden.agente"], capture_output=True)
+        os.unlink(LAUNCHD)
     for caminho in (CONFIG, ELEVAR):
         if os.path.lexists(caminho):
             os.unlink(caminho)
@@ -639,7 +691,7 @@ def principal():
     p.add_argument("--chave", required=True, help="chave de instalação, criada na console")
     p.add_argument("--nome", help="nome da máquina no Den (padrão: o hostname)")
     p.add_argument("--ca", help="certificado da autoridade que assina o Den, se não for uma pública")
-    p.add_argument("--sem-servico", action="store_true", help="não cria o serviço do systemd")
+    p.add_argument("--sem-servico", action="store_true", help="não cria o serviço (systemd ou launchd)")
     p.set_defaults(funcao=instalar)
     sub.add_parser("rodar", help="o serviço").set_defaults(funcao=rodar)
     sub.add_parser("estado", help="o que o agente sabe agora").set_defaults(funcao=mostrar_estado)

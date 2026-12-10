@@ -177,6 +177,35 @@ http://127.0.0.1:8290 {
   }
 }
 CADDY
+# O agente do EPM em máquinas que não enxergam o nome da console (um laboratório, uma rede só de estações) chega por
+# outro nome (DEN_AGENTES_NOME, na mesma porta). Por ele, só o caminho do agente: a console e o resto do Den não existem.
+AGENTES="$(valor DEN_AGENTES_NOME || true)"
+if [ -n "$AGENTES" ]; then
+  case "${AGENTES%%:*}" in
+    localhost|*.local|*.test|*.internal|[0-9]*.[0-9]*.[0-9]*.[0-9]*) TLS_AGENTES="tls internal" ;;
+    *) TLS_AGENTES="" ;;
+  esac
+  PORTA_DA_BORDA=443; case "$DOMINIO" in *:*) PORTA_DA_BORDA="${DOMINIO##*:}" ;; esac
+  cat >>"$DESTINO/Caddyfile" <<CADDY
+
+${AGENTES%%:*}:$PORTA_DA_BORDA {
+  $TLS_AGENTES
+  request_body {
+    max_size 2MB
+  }
+  route {
+    @agente path /api/v1/epm/*
+    reverse_proxy @agente $API_ENDERECOS {
+      lb_policy round_robin
+      lb_try_duration 10s
+      health_uri /api/saude
+      health_interval 3s
+    }
+    respond 404
+  }
+}
+CADDY
+fi
 
 # O reino do provedor nasce na primeira subida, com a pessoa administradora e uma senha temporária.
 if [ ! -f "$DESTINO/keycloak/den.json" ]; then

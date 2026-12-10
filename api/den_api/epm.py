@@ -1,6 +1,7 @@
 """EPM: privilégio mínimo nas máquinas.
 
-O agente do Den (den_api/agente/den_agente.py) roda em cada máquina Linux. Ele se registra com uma chave de instalação,
+O agente do Den roda em cada máquina: den_api/agente/den_agente.py no Linux e no macOS (pelo sudo), e
+den_api/agente/den-agente.ps1 no Windows (por tarefas agendadas que só a conta liberada dispara). Ele se registra com uma chave de instalação,
 fica com uma credencial só dele e, a cada volta:
 - busca a política: o modo (observar ou aplicar), as contas de exceção, as regras de elevação que valem naquela máquina
   e as elevações aprovadas que ainda estão no prazo;
@@ -33,6 +34,7 @@ rotas = APIRouter()
 log = logging.getLogger("den_api")
 
 AGENTE = Path(__file__).parent / "agente" / "den_agente.py"
+AGENTE_DO_WINDOWS = Path(__file__).parent / "agente" / "den-agente.ps1"
 PREFIXO_DA_CHAVE = "den_inst_"
 PREFIXO_DA_ESTACAO = "den_est_"
 SEGUNDOS_ENTRE_VOLTAS = 10
@@ -44,6 +46,21 @@ CAMINHO = re.compile(r"^/[A-Za-z0-9._+/-]{1,200}$")
 # Nos argumentos, nada que o sudo trate como sintaxe (vírgula, dois-pontos, igual, barra invertida, aspas, !, #).
 ARGUMENTO = re.compile(r"^[A-Za-z0-9._/@%+*?-]{1,200}$")
 NOME_DE_ESTACAO = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
+# Windows: a conta local (joao) ou do domínio (EMPRESA\joao). O programa é um .exe com o caminho completo, que pode ter
+# espaços (C:\Program Files\...); os argumentos vão sem aspas, sem espaço dentro e sem o que o Windows trataria como
+# sintaxe (& | < > ^ % " ').
+USUARIO_WINDOWS = re.compile(r"^([A-Za-z0-9-]{1,15}\\)?[A-Za-z0-9_][A-Za-z0-9_.-]{0,19}$")
+PROGRAMA_WINDOWS = re.compile(r"^([A-Za-z]:\\(?:[A-Za-z0-9 ._()+-]+\\)*[A-Za-z0-9 ._()+-]+?\.(?:exe|com))(?:\s+(.*))?$", re.I)
+ARGUMENTO_WINDOWS = re.compile(r"^[A-Za-z0-9._/@+:=\\,*?-]{1,200}$")
+# Só de pastas que uma conta comum não grava (C:\Windows\Temp, por exemplo, ela grava).
+PASTAS_DO_WINDOWS = ("c:\\windows\\system32\\", "c:\\windows\\syswow64\\", "c:\\program files\\", "c:\\program files (x86)\\")
+SHELLS_DO_WINDOWS = {"cmd", "powershell", "pwsh", "powershell_ise", "wsl", "bash", "wscript", "cscript", "mshta", "rundll32", "regsvr32", "runas",
+                     "psexec", "psexec64", "explorer", "conhost", "wt", "windowsterminal", "forfiles", "pcalua", "msbuild", "installutil", "regasm",
+                     "regsvcs", "cmstp", "msxsl", "odbcconf", "control", "mmc", "taskmgr", "msiexec", "wmic", "schtasks", "at", "sc"}
+# Estes não abrem shell, mas gravam ou mudam o sistema como administrador: quem os tem elevados manda na máquina.
+MUDAM_O_WINDOWS = {"reg", "regedit", "regini", "xcopy", "robocopy", "copy", "icacls", "cacls", "takeown", "net", "net1", "netsh", "certutil",
+                   "bitsadmin", "diskpart", "bcdedit", "vssadmin", "wevtutil", "auditpol", "secedit", "dism", "pnputil", "fsutil", "attrib",
+                   "curl", "tar", "expand", "extrac32", "makecab", "esentutl", "ntdsutil", "dsacls", "setx"}
 # Comandos que abrem um shell ou rodam qualquer programa: elevar um deles é dar root inteiro. Pedido não aceita; regra
 # aceita, com aviso.
 ABREM_SHELL = {
@@ -55,11 +72,14 @@ ABREM_SHELL = {
 # Programas que gravam arquivos como root: elevar um deles também dá root na prática (gravar no /etc/sudoers.d, no
 # /etc/passwd). Pedido e regra aceitam, com aviso para quem aprova.
 GRAVAM_COMO_ROOT = {"tee", "cp", "mv", "dd", "install", "rsync", "chmod", "chown", "chgrp", "ln", "truncate", "sed", "visudo", "passwd",
-                    "useradd", "usermod", "groupadd", "gpasswd", "mount", "tar", "unzip", "zip", "curl", "wget", "scp", "systemctl", "journalctl"}
+                    "useradd", "usermod", "groupadd", "gpasswd", "mount", "tar", "unzip", "zip", "curl", "wget", "scp", "systemctl", "journalctl",
+                    # macOS
+                    "dscl", "dseditgroup", "sysadminctl", "launchctl", "defaults", "installer", "ditto", "cpio", "pkgutil", "open",
+                    "plutil", "security", "csrutil", "nvram", "pmset", "softwareupdate", "profiles", "spctl", "tmutil"}
 # Pastas do sistema, de onde um pedido pode vir. Programa em pasta da pessoa, ela troca depois de aprovado.
 PASTAS_DO_SISTEMA = ("/usr/bin/", "/usr/sbin/", "/bin/", "/sbin/", "/usr/local/bin/", "/usr/local/sbin/", "/usr/libexec/")
 # Estes nem regra aceita: é o shell em si.
-SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "csh", "tcsh", "fish", "su", "sudo", "doas", "busybox"}
+SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "csh", "tcsh", "fish", "su", "sudo", "doas", "busybox", "osascript"}
 
 
 def _resumo(segredo):
@@ -98,6 +118,36 @@ def normalizar_comando(comando, curingas):
     return " ".join(partes)
 
 
+def e_do_windows(comando):
+    return bool(re.match(r"^[A-Za-z]:\\", comando or ""))
+
+
+def normalizar_comando_windows(comando, curingas):
+    """O comando como o agente do Windows vai comparar, ou ValueError com o motivo."""
+    achado = PROGRAMA_WINDOWS.match(comando.strip())
+    if not achado:
+        raise ValueError("O comando começa pelo caminho completo do programa (.exe), como C:\\Windows\\System32\\sc.exe.")
+    programa, resto = achado.group(1), (achado.group(2) or "").split()
+    if "\\..\\" in programa + "\\" or "  " in programa:
+        raise ValueError("Caminho do programa inválido.")
+    if len(resto) > 30:
+        raise ValueError("Comando com argumentos demais.")
+    for n, argumento in enumerate(resto, 1):
+        if curingas and ("*" in argumento or "?" in argumento) and (argumento != "*" or n != len(resto)):
+            raise ValueError("Use * só como o último argumento, sozinho (ele aceita qualquer coisa, até mais de um argumento).")
+        if not curingas and ("*" in argumento or "?" in argumento):
+            raise ValueError("O pedido é de um comando exato, sem * nem ?.")
+        if not ARGUMENTO_WINDOWS.match(argumento):
+            raise ValueError(f"O argumento {argumento[:40]!r} tem um caractere que não vale aqui. Use letras, números e . _ / @ + : = , \\ -"
+                             + (", e * onde qualquer valor serve." if curingas else "."))
+    return " ".join([programa, *resto])
+
+
+def _programa_do_windows(comando):
+    caminho = PROGRAMA_WINDOWS.match(comando).group(1) if PROGRAMA_WINDOWS.match(comando) else comando
+    return caminho.rsplit("\\", 1)[-1].lower().rsplit(".", 1)[0]
+
+
 def _programa(comando):
     """O nome do programa sem versão nem variante: python3.12, perl5.36 e vim.basic contam como python, perl e vim."""
     nome = comando.split()[0].rsplit("/", 1)[-1].lower()
@@ -105,17 +155,27 @@ def _programa(comando):
 
 
 def abre_shell(comando):
+    if e_do_windows(comando):
+        return _programa_do_windows(comando) in SHELLS_DO_WINDOWS
     nome = comando.split()[0].rsplit("/", 1)[-1].lower()
     return nome in ABREM_SHELL or _programa(comando) in ABREM_SHELL
 
 
 def da_root_na_pratica(comando):
+    if e_do_windows(comando):
+        return abre_shell(comando) or _programa_do_windows(comando) in MUDAM_O_WINDOWS
     return abre_shell(comando) or _programa(comando) in GRAVAM_COMO_ROOT
 
 
 def _bate_comando(padrao, comando):
-    # Como o sudo: sem argumentos no padrão, só o comando sem argumentos.
+    # Como o sudo: sem argumentos no padrão, só o comando sem argumentos. No Windows, sem diferença de maiúsculas.
+    if e_do_windows(padrao):
+        return e_do_windows(comando) and fnmatch.fnmatchcase(comando.lower(), padrao.lower())
     return fnmatch.fnmatchcase(comando, padrao)
+
+
+def conta_valida(nome):
+    return bool(USUARIO.match(nome) or USUARIO_WINDOWS.match(nome))
 
 
 def _bate_usuario(usuarios, usuario, grupos):
@@ -143,7 +203,7 @@ def ver(request: Request, sessao=Depends(exige_uma(permissoes.VER_SESSOES, permi
     with da_organizacao(request, sessao) as con:
         politica = _politica(con, sessao["organizacao_id"])
         estacoes = con.execute(
-            f"""SELECT e.id, e.nome, e.sistema, e.versao_do_agente, e.modo, coalesce(e.modo, %s) AS modo_efetivo, e.registrada_em, e.contato_em,
+            f"""SELECT e.id, e.nome, e.plataforma, e.sistema, e.versao_do_agente, e.modo, coalesce(e.modo, %s) AS modo_efetivo, e.registrada_em, e.contato_em,
                        e.contato_em > now() - interval '{SEGUNDOS_SEM_CONTATO} seconds' AS em_contato, e.administradores, e.removidos, e.erro,
                        (SELECT count(*) FROM eventos_de_elevacao v WHERE v.estacao_id = e.id AND v.resultado = 'negado'
                          AND v.ocorrido_em > now() - interval '24 hours') AS negados_24h
@@ -178,9 +238,9 @@ class Politica(BaseModel):
 @rotas.put("/api/epm/politica")
 def mudar_politica(dados: Politica, request: Request, sessao=Depends(exige(permissoes.GERIR_CATALOGO))):
     excecoes = sorted({e.strip() for e in dados.excecoes if e.strip()})
-    errada = next((e for e in excecoes if not USUARIO.match(e)), None)
+    errada = next((e for e in excecoes if not conta_valida(e)), None)
     if errada:
-        raise HTTPException(status_code=422, detail=f"{errada!r} não é um nome de conta Linux.")
+        raise HTTPException(status_code=422, detail=f"{errada!r} não é um nome de conta (Linux, macOS ou Windows).")
     with da_organizacao(request, sessao) as con:
         antes = _politica(con, sessao["organizacao_id"])
         con.execute("""INSERT INTO politicas_de_elevacao (organizacao_id, modo, excecoes, minutos_padrao, mudada_por) VALUES (%s, %s, %s, %s, %s)
@@ -203,18 +263,22 @@ class NovaRegra(BaseModel):
 
 @rotas.post("/api/epm/regras", status_code=201)
 def criar_regra(dados: NovaRegra, request: Request, sessao=Depends(exige(permissoes.GERIR_CATALOGO))):
+    windows = e_do_windows(dados.comando.strip())
     try:
-        comando = normalizar_comando(dados.comando, curingas=True)
+        comando = normalizar_comando_windows(dados.comando, curingas=True) if windows else normalizar_comando(dados.comando, curingas=True)
     except ValueError as erro:
         raise HTTPException(status_code=422, detail=str(erro)) from None
     usuarios = sorted({u.strip() for u in dados.usuarios if u.strip()})
-    errado = next((u for u in usuarios if u != "*" and not USUARIO.match(u.removeprefix("%"))), None)
+    errado = next((u for u in usuarios if u != "*" and not (USUARIO_WINDOWS if windows else USUARIO).match(u.removeprefix("%"))), None)
     if errado or not usuarios:
-        raise HTTPException(status_code=422, detail=f"{errado!r} não é conta Linux, %grupo ou *." if errado else "Diga para quem vale.")
+        raise HTTPException(status_code=422, detail=f"{errado!r} não é conta, %grupo ou *." if errado else "Diga para quem vale.")
     estacoes = dados.estacoes.strip()
     if not re.match(r"^[A-Za-z0-9*?._-]+$", estacoes):
         raise HTTPException(status_code=422, detail="Máquinas: o nome, ou parte dele com * e ? (web-*, por exemplo).")
-    if dados.acao == "elevar" and comando.split()[0].rsplit("/", 1)[-1] in SHELLS:
+    if dados.acao == "elevar" and windows and _programa_do_windows(comando) in SHELLS_DO_WINDOWS:
+        raise HTTPException(status_code=422, detail="Este programa roda qualquer outro como administrador: daria a máquina inteira a quem a regra vale. "
+                                                    "Para isso, use o bastion, com a sessão gravada.")
+    if dados.acao == "elevar" and not windows and comando.split()[0].rsplit("/", 1)[-1] in SHELLS:
         raise HTTPException(status_code=422, detail="Isto daria root inteiro a quem a regra vale. Para shell como root, use o bastion, com a sessão gravada.")
     with da_organizacao(request, sessao) as con:
         try:
@@ -227,7 +291,7 @@ def criar_regra(dados: NovaRegra, request: Request, sessao=Depends(exige(permiss
             raise HTTPException(status_code=409, detail="Já existe uma regra com este nome.") from None
         auditar(con, request, sessao, "elevacao.regra_criada", "regra_de_elevacao", linha["id"],
                 {"nome": dados.nome, "comando": comando, "usuarios": usuarios, "estacoes": estacoes, "acao": dados.acao, "subprocessos": dados.subprocessos})
-    aviso = ("Este programa consegue abrir um shell ou gravar arquivos como root: quem a regra vale vira root na prática."
+    aviso = ("Este programa consegue abrir um shell ou mudar o sistema como administrador: quem a regra vale vira administrador na prática."
              if dados.acao == "elevar" and da_root_na_pratica(comando) else None)
     return {"id": linha["id"], "comando": comando, "aviso": aviso}
 
@@ -373,6 +437,13 @@ def baixar_agente():
     return PlainTextResponse(AGENTE.read_text(encoding="utf-8"), media_type="text/x-python; charset=utf-8")
 
 
+@rotas.get("/api/v1/epm/agente.ps1", response_class=PlainTextResponse)
+def baixar_agente_do_windows():
+    """O agente do Windows, um script do PowerShell 5.1 (que vem no Windows), para baixar com o Invoke-WebRequest."""
+    # Com a marca de UTF-8 no começo: sem ela, o PowerShell 5.1 lê o arquivo como ANSI e estraga os acentos.
+    return PlainTextResponse("\ufeff" + AGENTE_DO_WINDOWS.read_text(encoding="utf-8"), media_type="text/plain; charset=utf-8")
+
+
 def _da_estacao(request, estacao):
     return da_organizacao(request, {"organizacao_id": estacao["organizacao_id"], "plataforma": False})
 
@@ -389,7 +460,7 @@ def estacao_atual(request: Request):
     if linha["desligada"]:
         # O agente devolve o que mudou na máquina e para.
         raise HTTPException(status_code=410, detail="Esta máquina foi desligada no Den.")
-    return {"organizacao_id": linha["organizacao_id"], "estacao_id": linha["estacao_id"], "estacao": linha["nome"],
+    return {"organizacao_id": linha["organizacao_id"], "estacao_id": linha["estacao_id"], "estacao": linha["nome"], "plataforma": linha["plataforma"],
             "identidade_id": None, "nome": f"agente em {linha['nome']}"}
 
 
@@ -399,6 +470,7 @@ class Registro(BaseModel):
     sistema: str = Field(default="", max_length=200)
     versao: str = Field(default="", max_length=40)
     credencial_atual: str | None = Field(default=None, max_length=200)
+    plataforma: str = Field(default="linux", pattern=r"^(linux|macos|windows)$")
 
 
 @rotas.post("/api/v1/epm/registrar", status_code=201)
@@ -421,14 +493,14 @@ def registrar(dados: Registro, request: Request):
                                                         "máquina (o agente prova quem é), ou desligue a antiga na console antes.")
         antiga = con.execute("""UPDATE estacoes SET desligada_em = now(), desligada_por = 'Den: reinstalação'
                                  WHERE id = %s RETURNING id""", (existente["id"],)).fetchone() if existente else None
-        linha = con.execute("""INSERT INTO estacoes (organizacao_id, nome, sistema, versao_do_agente, resumo, chave_id, contato_em)
-                               VALUES (%s, %s, %s, %s, %s, %s, now()) RETURNING id""",
+        linha = con.execute("""INSERT INTO estacoes (organizacao_id, nome, sistema, versao_do_agente, resumo, chave_id, contato_em, plataforma)
+                               VALUES (%s, %s, %s, %s, %s, %s, now(), %s) RETURNING id""",
                             (chave["organizacao_id"], dados.nome, dados.sistema or None, dados.versao or None, _resumo(credencial),
-                             chave["chave_id"])).fetchone()
+                             chave["chave_id"], dados.plataforma)).fetchone()
         con.execute("UPDATE chaves_de_instalacao SET usos = usos + 1 WHERE id = %s", (chave["chave_id"],))
         auditar(con, request, {"organizacao_id": chave["organizacao_id"], "identidade_id": None, "nome": f"agente em {dados.nome}"},
                 "elevacao.estacao_registrada", "estacao", linha["id"],
-                {"estacao": dados.nome, "sistema": dados.sistema, "versao": dados.versao, "substitui": str(antiga["id"]) if antiga else None})
+                {"estacao": dados.nome, "plataforma": dados.plataforma, "sistema": dados.sistema, "versao": dados.versao, "substitui": str(antiga["id"]) if antiga else None})
     return {"estacao_id": linha["id"], "credencial": credencial}
 
 
@@ -440,12 +512,13 @@ def politica_da_estacao(request: Request, estacao=Depends(estacao_atual)):
         modo = con.execute("SELECT coalesce(modo, %s) AS modo FROM estacoes WHERE id = %s", (politica["modo"], estacao["estacao_id"])).fetchone()["modo"]
         regras = [{"id": str(r["id"]), "nome": r["nome"], "usuarios": r["usuarios"], "comando": r["comando"], "subprocessos": r["subprocessos"]}
                   for r in con.execute("SELECT id, nome, usuarios, comando, estacoes, subprocessos FROM regras_de_elevacao WHERE ativa AND acao = 'elevar' ORDER BY nome")
-                  if fnmatch.fnmatchcase(estacao["estacao"], r["estacoes"])]
-        concessoes = [{"id": str(p["id"]), "usuario": p["usuario"], "comando": p["comando"], "ate": p["valido_ate"].astimezone(UTC).strftime("%Y%m%d%H%M%SZ")}
+                  if fnmatch.fnmatchcase(estacao["estacao"], r["estacoes"]) and e_do_windows(r["comando"]) == (estacao["plataforma"] == "windows")]
+        concessoes = [{"id": str(p["id"]), "usuario": p["usuario"], "comando": p["comando"], "ate": p["valido_ate"].astimezone(UTC).strftime("%Y%m%d%H%M%SZ"),
+                       "ate_iso": p["valido_ate"].astimezone(UTC).isoformat()}
                       for p in con.execute("""SELECT id, usuario, comando, valido_ate FROM pedidos_de_elevacao
                                                WHERE estacao_id = %s AND estado = 'aprovado' AND valido_ate > now() ORDER BY pedido_em""",
                                            (estacao["estacao_id"],))]
-    return {"estacao": estacao["estacao"], "modo": modo, "excecoes": politica["excecoes"], "regras": regras, "concessoes": concessoes,
+    return {"estacao": estacao["estacao"], "plataforma": estacao["plataforma"], "modo": modo, "excecoes": politica["excecoes"], "regras": regras, "concessoes": concessoes,
             "intervalo": SEGUNDOS_ENTRE_VOLTAS}
 
 
@@ -510,7 +583,7 @@ def relato(dados: Relato, request: Request, estacao=Depends(estacao_atual)):
 
 
 class PedidoDaMaquina(BaseModel):
-    usuario: str = Field(min_length=1, max_length=32)
+    usuario: str = Field(min_length=1, max_length=40)
     grupos: list[str] = Field(default_factory=list, max_length=100)
     comando: str = Field(min_length=2, max_length=400)
     motivo: str = Field(min_length=3, max_length=1000)
@@ -519,17 +592,24 @@ class PedidoDaMaquina(BaseModel):
 @rotas.post("/api/v1/epm/pedidos")
 def pedir(dados: PedidoDaMaquina, request: Request, estacao=Depends(estacao_atual)):
     """A pessoa pede pela máquina (den-elevar). O agente diz quem é ela pela conta que abriu a conexão, não pelo que ela digita."""
-    if not USUARIO.match(dados.usuario):
+    windows = estacao["plataforma"] == "windows"
+    if not (USUARIO_WINDOWS if windows else USUARIO).match(dados.usuario):
         raise HTTPException(status_code=422, detail="Conta inválida.")
-    if dados.usuario == "root":
-        raise HTTPException(status_code=422, detail="Quem já é root não precisa pedir.")
+    if dados.usuario == "root" or dados.usuario.lower() in ("system", "administrator", "administrador"):
+        raise HTTPException(status_code=422, detail="Quem já é administrador da máquina não precisa pedir.")
     try:
-        comando = normalizar_comando(dados.comando, curingas=False)
+        comando = normalizar_comando_windows(dados.comando, curingas=False) if windows else normalizar_comando(dados.comando, curingas=False)
     except ValueError as erro:
         raise HTTPException(status_code=422, detail=str(erro)) from None
+    if windows != e_do_windows(comando):
+        raise HTTPException(status_code=422, detail="Este comando não é desta máquina.")
     if abre_shell(comando):
-        raise HTTPException(status_code=422, detail="Este programa abre um shell como root. Para isso, use o bastion do Den, com a sessão gravada.")
-    if not comando.startswith(PASTAS_DO_SISTEMA):
+        raise HTTPException(status_code=422, detail="Este programa abre um shell (ou roda qualquer outro) como administrador. Para isso, use o bastion "
+                                                    "do Den, com a sessão gravada.")
+    if windows and not comando.lower().startswith(PASTAS_DO_WINDOWS):
+        raise HTTPException(status_code=422, detail="O programa precisa estar numa pasta do sistema (C:\\Windows\\System32, C:\\Program Files...): "
+                                                    "um programa numa pasta sua você poderia trocar depois de aprovado.")
+    if not windows and not comando.startswith(PASTAS_DO_SISTEMA):
         raise HTTPException(status_code=422, detail="O programa precisa estar numa pasta do sistema (/usr/bin, /usr/sbin, /usr/local/bin...): "
                                                     "um programa na sua pasta você poderia trocar depois de aprovado.")
     with _da_estacao(request, estacao) as con:
@@ -538,7 +618,8 @@ def pedir(dados: PedidoDaMaquina, request: Request, estacao=Depends(estacao_atua
             raise HTTPException(status_code=403, detail=f"A política proíbe este comando (regra {negada['nome']}).")
         liberada = _regra_que_vale(con, estacao["estacao"], dados.usuario, dados.grupos, comando, "elevar")
         if liberada:
-            raise HTTPException(status_code=409, detail=f"Este comando já é liberado pela regra {liberada['nome']}: rode com sudo.")
+            raise HTTPException(status_code=409, detail=f"Este comando já é liberado pela regra {liberada['nome']}: rode com "
+                                                        + ("den-elevar." if windows else "sudo."))
         aberto = con.execute("""SELECT id, estado, valido_ate FROM pedidos_de_elevacao
                                  WHERE estacao_id = %s AND usuario = %s AND comando = %s AND estado IN ('pendente', 'aprovado')""",
                              (estacao["estacao_id"], dados.usuario, comando)).fetchone()

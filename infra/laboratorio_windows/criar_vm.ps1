@@ -42,6 +42,9 @@ function Remover-Tudo {
     }
     foreach ($p in $Portas.Keys) { netsh interface portproxy delete v4tov4 listenaddress=0.0.0.0 listenport=$p | Out-Null }
     Get-NetFirewallRule -DisplayName $Regra -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+    # O caminho da VM ao Den, do agente do EPM (ligar_den.ps1).
+    netsh interface portproxy delete v4tov4 listenaddress=$IpHost listenport=8443 2>$null | Out-Null
+    Get-NetFirewallRule -DisplayName "Panthera Den - agente do EPM na VM" -ErrorAction SilentlyContinue | Remove-NetFirewallRule
     if (Get-VMSwitch -Name $Switch -ErrorAction SilentlyContinue) { Remove-VMSwitch -Name $Switch -Force }
     Remove-Item -Force -ErrorAction SilentlyContinue $Disco, $Baixado, (Join-Path $Pasta "laboratorio-windows.txt")
     Write-Host "Laboratorio Windows removido (VM, disco, switch, repasses e regra do firewall)."
