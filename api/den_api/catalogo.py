@@ -206,6 +206,8 @@ class NovoRecurso(BaseModel):
     # Sem escolher, servidor é SSH e cluster é Kubernetes.
     alvo_protocolo: Literal["ssh", "rdp", "postgres", "mysql", "kubernetes", "ad"] | None = None
     alvo_banco: str | None = Field(default=None, max_length=63, pattern=r"^[A-Za-z0-9_$-]+$")
+    # Windows (RDP): a porta do WinRM em HTTPS liga a troca da senha e a descoberta pela própria conta.
+    alvo_porta_winrm: int | None = Field(default=None, ge=1, le=65535)
     # O bastion confere o certificado TLS do banco, do RDP e do cluster. Desligar só para certificado próprio.
     alvo_conferir_certificado: bool = True
     # "chave": o bastion entra com a chave própria. "senha": a senha vai para o cofre e o bastion a busca lá.
@@ -236,7 +238,7 @@ class NovoDireito(BaseModel):
 def listar_recursos(request: Request, sessao=Depends(exige(permissoes.VER_CATALOGO))):
     with da_organizacao(request, sessao) as con:
         recursos = con.execute("""SELECT r.id, r.tipo, r.nome, r.criado_em, r.alvo_host, r.alvo_porta, r.alvo_usuario, r.alvo_autenticacao,
-                                         r.alvo_protocolo, r.alvo_banco, r.alvo_conferir_certificado,
+                                         r.alvo_protocolo, r.alvo_banco, r.alvo_conferir_certificado, r.alvo_porta_winrm, r.rotaciona,
                                          r.credencial_gravada_em, r.credencial_trocada_em, r.rotacao_dias, r.rotacionar_apos_uso,
                                          u.estado AS ultima_troca, u.erro AS erro_da_ultima_troca, u.pedida_em AS ultima_troca_em
                                     FROM recursos r
@@ -282,25 +284,29 @@ def criar_recurso(dados: NovoRecurso, request: Request, sessao=Depends(exige(per
             if not redes.liberado(dados.alvo_host, liberadas):
                 raise HTTPException(status_code=422, detail="Este endereço não está numa rede liberada para a sua organização entrar pela chave do "
                                                             "bastion. Peça a liberação a quem administra a plataforma, ou cadastre a senha do servidor no cofre.")
-    elif dados.alvo_protocolo or dados.alvo_banco:
+        if dados.alvo_porta_winrm and protocolo != "rdp":
+            raise HTTPException(status_code=422, detail="A porta do WinRM é só de servidor Windows (RDP).")
+    elif dados.alvo_protocolo or dados.alvo_banco or dados.alvo_porta_winrm:
         raise HTTPException(status_code=422, detail="Para usar o bastion, informe endereço, porta e usuário.")
     segredo = dados.tipo == "segredo"
     if segredo and any(alvo):
         raise HTTPException(status_code=422, detail="Segredo de aplicação não fica atrás do bastion: as aplicações o leem pela API do Den.")
     if dados.alvo_autenticacao == "senha" and not all(alvo) and not segredo:
         raise HTTPException(status_code=422, detail="Senha no cofre só vale para o que fica atrás do bastion.")
-    # O Den troca sozinho a senha de servidor SSH e de banco. RDP (Windows) e token de cluster ainda não.
-    rotaciona = protocolo in ROTACIONAVEIS
+    # O Den troca sozinho a senha de servidor SSH, de banco, do AD e do Windows com WinRM. Token de cluster ainda não.
+    winrm = dados.alvo_porta_winrm if protocolo == "rdp" else None
+    rotaciona = protocolo in ROTACIONAVEIS or bool(winrm)
     with da_organizacao(request, sessao) as con:
         try:
             with con.transaction():
                 linha = con.execute(
                     """INSERT INTO recursos (organizacao_id, tipo, nome, alvo_host, alvo_porta, alvo_usuario, alvo_autenticacao,
-                                             alvo_protocolo, alvo_banco, alvo_conferir_certificado, rotacao_dias, rotacionar_apos_uso)
-                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id""",
+                                             alvo_protocolo, alvo_banco, alvo_conferir_certificado, rotacao_dias, rotacionar_apos_uso,
+                                             alvo_porta_winrm)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id""",
                     (sessao["organizacao_id"], dados.tipo, dados.nome.strip(), *alvo, "senha" if segredo else dados.alvo_autenticacao,
                      protocolo, dados.alvo_banco if protocolo in ("postgres", "mysql") else None, dados.alvo_conferir_certificado,
-                     dados.rotacao_dias if rotaciona else None, dados.rotacionar_apos_uso and rotaciona)).fetchone()
+                     dados.rotacao_dias if rotaciona else None, dados.rotacionar_apos_uso and rotaciona, winrm)).fetchone()
                 if segredo:
                     # O segredo nasce com o direito de leitura, que as máquinas pedem como qualquer acesso.
                     con.execute("""INSERT INTO direitos (organizacao_id, recurso_id, nome, privilegiado, exige_aprovacao)
@@ -384,14 +390,15 @@ def apagar_credencial(recurso_id: UUID, request: Request, sessao=Depends(exige(p
 # ------------------------------------------------------------------ rotação
 
 def _servidor_com_senha(con, recurso_id):
-    recurso = con.execute("SELECT alvo_autenticacao, alvo_protocolo, credencial_gravada_em FROM recursos WHERE id = %s FOR UPDATE",
+    recurso = con.execute("SELECT alvo_autenticacao, alvo_protocolo, rotaciona, credencial_gravada_em FROM recursos WHERE id = %s FOR UPDATE",
                           (recurso_id,)).fetchone()
     if not recurso:
         raise HTTPException(status_code=404)
     if recurso["alvo_autenticacao"] != "senha":
         raise HTTPException(status_code=422, detail="Este servidor entra por chave: não tem senha para trocar.")
-    if recurso["alvo_protocolo"] not in ROTACIONAVEIS:
-        raise HTTPException(status_code=422, detail="O Den ainda não troca esta credencial sozinho: troque no destino e grave a nova no cofre.")
+    if not recurso["rotaciona"]:
+        raise HTTPException(status_code=422, detail="O Den ainda não troca esta credencial sozinho: troque no destino e grave a nova no cofre "
+                                                    "(no Windows, informe a porta do WinRM no cadastro).")
     return recurso
 
 

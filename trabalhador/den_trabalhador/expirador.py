@@ -84,9 +84,9 @@ def vencer_retiradas(con):
           SELECT id FROM retiradas WHERE estado = 'em_uso' AND vence_em <= now() ORDER BY vence_em LIMIT {LOTE} FOR UPDATE SKIP LOCKED)
         UPDATE retiradas x SET estado = 'vencida', fechada_em = now(), fechada_por = 'Den: prazo'
           FROM alvo, recursos r WHERE x.id = alvo.id AND r.id = x.recurso_id
-        RETURNING x.id, x.organizacao_id, x.recurso_id, x.vezes_revelada, r.nome, r.alvo_protocolo""").fetchall()
+        RETURNING x.id, x.organizacao_id, x.recurso_id, x.vezes_revelada, r.nome, r.rotaciona""").fetchall()
     for v in vencidas:
-        troca = v["alvo_protocolo"] in ("ssh", "postgres", "mysql", "ad") and v["vezes_revelada"] > 0
+        troca = v["rotaciona"] and v["vezes_revelada"] > 0
         if troca:
             con.execute("""INSERT INTO rotacoes (organizacao_id, recurso_id, motivo, pedida_por) VALUES (%s, %s, 'retirada', 'Den: prazo da retirada')
                            ON CONFLICT DO NOTHING""", (v["organizacao_id"], v["recurso_id"]))

@@ -10,6 +10,7 @@
 #   RDP         127.0.0.1:23389  usuário ubuntu    área de trabalho Linux (xrdp)
 #   Kubernetes  127.0.0.1:16443  conta de serviço kube-system/den-admin (k3s)
 #   De fora     127.0.0.1:18080  Jira, ServiceNow, Splunk HEC, coletor JSON e webhook; syslog TCP na 11514
+#   Windows     VM den-lab-windows no Hyper-V (infra/laboratorio_windows/criar_vm.ps1): WinRM 15986 e RDP 23390 no IP do Windows
 #   AD          127.0.0.1:10636  LDAPS do controlador de domínio LAB.DEN.TEST (Samba AD): conta den-gerenciada
 #   EPM         contêiner den-lab-estacao, Debian com sudo e o agente do Den (ainda sem registro):
 #               ana e carla no grupo sudo, beto sem sudo. Registre com:
@@ -54,8 +55,9 @@ docker run -d --name den-lab-postgres --restart unless-stopped -p 127.0.0.1:5462
 docker run -d --name den-lab-mysql --restart unless-stopped -p 127.0.0.1:3316:3306 \
   -e MYSQL_ROOT_PASSWORD="$RAIZ_MY" -e MYSQL_USER=den_dba -e MYSQL_PASSWORD="$SENHA_MY" -e MYSQL_DATABASE=loja mysql:8.4 >/dev/null
 docker run -d --name den-lab-rdp --restart unless-stopped -p 127.0.0.1:23389:3389 --shm-size 1g scottyhardy/docker-remote-desktop:latest >/dev/null
+# Sem o controlador de política de rede: ele guarda o IP do contêiner e não sobe mais quando o Docker reinicia e o IP muda.
 docker run -d --name den-lab-k3s --restart unless-stopped --privileged -p 127.0.0.1:16443:6443 \
-  rancher/k3s:v1.33.5-k3s1 server --tls-san 127.0.0.1 --disable traefik --disable metrics-server >/dev/null
+  rancher/k3s:v1.33.5-k3s1 server --tls-san 127.0.0.1 --disable traefik --disable metrics-server --disable-network-policy >/dev/null
 
 # O bastion confere a chave de cada servidor. A do laboratório já entra conhecida, para ninguém ser perguntado.
 for _ in $(seq 1 60); do
@@ -86,6 +88,8 @@ for _ in $(seq 1 90); do
 done
 [ -n "$TOKEN_K8S" ] || { echo "O cluster de laboratório não respondeu. Veja: docker logs den-lab-k3s" >&2; exit 1; }
 
+# As senhas da máquina Windows (fora daqui, no Hyper-V) sobrevivem à recriação do laboratório.
+WINDOWS_ANTES="$(grep -A3 '^Windows (Hyper-V' "$DESTINO/laboratorio.txt" 2>/dev/null || true)"
 (umask 077; cat >"$DESTINO/laboratorio.txt" <<TXT
 Servidor de laboratório do Panthera Den
 Endereço: 127.0.0.1   Porta: 2242   Usuário: den
@@ -159,6 +163,17 @@ Active Directory (Samba): 127.0.0.1   Porta: 10636 (LDAPS)   Domínio: lab.den.t
 Senha do AD: $SENHA_AD
 Senha das outras contas do AD (adm-joana, ana.ops, svc-backup, joao): $OUTRAS_AD
 TXT
+
+# A máquina Windows não é um contêiner: infra/laboratorio_windows/criar_vm.ps1 a cria no Hyper-V, no PowerShell como
+# administrador, e deixa as senhas num arquivo do lado do Windows. Elas passam a morar aqui, e o arquivo de lá é apagado.
+WINDOWS_TXT="${DEN_LAB_WINDOWS:-/mnt/d/PantheraDen/windows/laboratorio-windows.txt}"
+if [ -f "$WINDOWS_TXT" ]; then
+  { echo; tr -d '' <"$WINDOWS_TXT"; } >>"$DESTINO/laboratorio.txt" && rm -f "$WINDOWS_TXT"
+elif [ -n "$WINDOWS_ANTES" ]; then
+  printf '
+%s
+' "$WINDOWS_ANTES" >>"$DESTINO/laboratorio.txt"
+fi
 
 # A descoberta de contas no MySQL precisa ler mysql.user, e é a conta do Den que entra.
 docker exec den-lab-mysql mysql -uroot -p"$RAIZ_MY" -e "GRANT SELECT ON mysql.user TO 'den_dba'@'%'" >/dev/null 2>&1

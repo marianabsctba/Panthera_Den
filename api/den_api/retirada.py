@@ -18,8 +18,6 @@ from den_api.nucleo import auditar, da_organizacao, exige
 
 rotas = APIRouter()
 log = logging.getLogger("den_api")
-# Onde o Den troca a senha sozinho na volta. No resto, a console avisa para trocar à mão.
-ROTACIONAVEIS = ("ssh", "postgres", "mysql", "ad")
 
 
 class NovaRetirada(BaseModel):
@@ -80,7 +78,7 @@ def pedir(dados: NovaRetirada, request: Request, sessao=Depends(exige(permissoes
 
 
 def _retirada(con, retirada_id):
-    linha = con.execute("""SELECT x.*, r.nome AS recurso, r.alvo_protocolo, r.alvo_host, r.alvo_porta, r.alvo_usuario
+    linha = con.execute("""SELECT x.*, r.nome AS recurso, r.alvo_protocolo, r.rotaciona, r.alvo_host, r.alvo_porta, r.alvo_usuario
                              FROM retiradas x JOIN recursos r ON r.id = x.recurso_id WHERE x.id = %s FOR UPDATE OF x""",
                         (retirada_id,)).fetchone()
     if not linha:
@@ -142,7 +140,7 @@ def revelar(retirada_id: UUID, request: Request, response: Response, sessao=Depe
 def fechar(con, request, sessao, retirada, estado, acao):
     """Fecha a retirada e põe a troca da senha na fila, se o Den sabe trocar ali. A senha vista deixa de valer."""
     con.execute("UPDATE retiradas SET estado = %s, fechada_em = now(), fechada_por = %s WHERE id = %s", (estado, sessao["nome"], retirada["id"]))
-    troca = retirada["alvo_protocolo"] in ROTACIONAVEIS and retirada["vezes_revelada"] > 0
+    troca = retirada["rotaciona"] and retirada["vezes_revelada"] > 0
     if troca:
         con.execute("""INSERT INTO rotacoes (organizacao_id, recurso_id, motivo, pedida_por) VALUES (%s, %s, 'retirada', %s)
                        ON CONFLICT DO NOTHING""", (retirada["organizacao_id"], retirada["recurso_id"], f"Den: retirada de {sessao['nome']}"))

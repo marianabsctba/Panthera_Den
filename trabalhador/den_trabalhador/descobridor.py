@@ -20,7 +20,7 @@ import time
 import httpx
 from psycopg.types.json import Jsonb
 
-from den_trabalhador import bastion, cofre, comum, troca, troca_ad, troca_banco
+from den_trabalhador import bastion, cofre, comum, troca, troca_ad, troca_banco, troca_windows
 from den_trabalhador.rotacionador import _explicar as explicar
 
 INTERVALO = 15
@@ -182,6 +182,9 @@ def contas_do_destino(recurso, cofre_, portao):
     if protocolo == "ad":
         return troca_ad.contas_privilegiadas(recurso["alvo_host"], recurso["alvo_porta"], recurso["alvo_usuario"], senha,
                                              recurso["alvo_conferir_certificado"])
+    if protocolo == "rdp" and recurso["alvo_porta_winrm"]:
+        return troca_windows.contas_privilegiadas(recurso["alvo_host"], recurso["alvo_porta_winrm"], recurso["alvo_usuario"], senha,
+                                                  recurso["alvo_conferir_certificado"])
     raise RuntimeError("o Den ainda não descobre contas neste tipo de destino")
 
 
@@ -228,7 +231,7 @@ def agendar(con):
            SELECT r.organizacao_id, r.id, 'agenda', 'Den: descoberta'
              FROM recursos r
             WHERE r.alvo_autenticacao = 'senha' AND r.credencial_gravada_em IS NOT NULL
-              AND r.alvo_protocolo IN ('ssh', 'postgres', 'mysql', 'kubernetes', 'ad')
+              AND (r.alvo_protocolo IN ('ssh', 'postgres', 'mysql', 'kubernetes', 'ad') OR r.alvo_porta_winrm IS NOT NULL)
               AND NOT EXISTS (SELECT 1 FROM varreduras v WHERE v.recurso_id = r.id
                                AND (v.estado = 'pendente' OR v.pedida_em > now() - make_interval(hours => %s)))
            ON CONFLICT DO NOTHING RETURNING id""", (HORAS_ENTRE_VARREDURAS,)).fetchall())
@@ -241,7 +244,7 @@ def uma_volta(banco, cofre_, portao):
     while True:
         with banco.connection() as con, con.transaction():
             item = con.execute("""SELECT v.id, v.motivo, r.id AS recurso_id, r.organizacao_id, r.nome, r.alvo_protocolo, r.alvo_host, r.alvo_porta,
-                                         r.alvo_usuario, r.alvo_banco, r.alvo_conferir_certificado
+                                         r.alvo_usuario, r.alvo_banco, r.alvo_conferir_certificado, r.alvo_porta_winrm
                                     FROM varreduras v JOIN recursos r ON r.id = v.recurso_id
                                    WHERE v.estado = 'pendente' ORDER BY v.pedida_em LIMIT 1 FOR UPDATE OF v SKIP LOCKED""").fetchone()
             if not item:

@@ -7,7 +7,7 @@ import { PROTOCOLOS, TIPOS_DE_RECURSO, comandoDeEntrada } from "../formato";
 
 export interface Direito { id: string; recurso_id: string; nome: string; privilegiado: boolean; exige_aprovacao: boolean; horas_maximas: number | null; vigentes: number }
 export interface Recurso { id: string; tipo: string; nome: string; criado_em: string; alvo_host: string | null; alvo_porta: number | null; alvo_usuario: string | null; alvo_autenticacao: string;
-  alvo_protocolo: string | null; alvo_banco: string | null; credencial_gravada_em: string | null;
+  alvo_protocolo: string | null; alvo_banco: string | null; alvo_porta_winrm: number | null; rotaciona: boolean; credencial_gravada_em: string | null;
   credencial_trocada_em: string | null; rotacao_dias: number | null; rotacionar_apos_uso: boolean; ultima_troca: string | null; erro_da_ultima_troca: string | null;
   direitos: Direito[] }
 
@@ -27,6 +27,7 @@ function NovoRecurso({ aberto, aoFechar, aoCriar }: { aberto: boolean; aoFechar:
   const [protocolo, setProtocolo] = useState("ssh");
   const [nomeDoBanco, setNomeDoBanco] = useState("");
   const [conferir, setConferir] = useState(true);
+  const [winrm, setWinrm] = useState<number | string>("");
   const [diasDeRotacao, setDiasDeRotacao] = useState<number | string>(30);
   const [erro, setErro] = useState<string | null>(null);
   const protocolos = PROTOCOLOS_DO_TIPO[tipo] ?? [];
@@ -35,6 +36,9 @@ function NovoRecurso({ aberto, aoFechar, aoCriar }: { aberto: boolean; aoFechar:
   const comBastion = protocolos.length > 0 && (bastion || diretorio);
   // Só o SSH entra com a chave do bastion; o resto sempre com a credencial do cofre.
   const pelaChave = protocolo === "ssh" && autenticacao === "chave";
+  // Windows: com a porta do WinRM, o Den troca a senha da conta e descobre as contas da máquina.
+  const comWinrm = protocolo === "rdp" && Number(winrm) > 0;
+  const rotaciona = ROTACIONAVEIS.includes(protocolo) || comWinrm;
   const mudarProtocolo = (v: string) => {
     setProtocolo(v);
     setPorta(PORTA_PADRAO[v]);
@@ -48,7 +52,8 @@ function NovoRecurso({ aberto, aoFechar, aoCriar }: { aberto: boolean; aoFechar:
     const alvo = comBastion
       ? { alvo_host: host.trim(), alvo_porta: Number(porta), alvo_usuario: usuario.trim(), alvo_autenticacao: pelaChave ? "chave" : "senha",
           alvo_protocolo: protocolo, alvo_banco: tipo === "banco" && nomeDoBanco.trim() ? nomeDoBanco.trim() : null,
-          alvo_conferir_certificado: protocolo === "ssh" || conferir, rotacao_dias: Number(diasDeRotacao) || null } : {};
+          alvo_conferir_certificado: protocolo === "ssh" || conferir, rotacao_dias: Number(diasDeRotacao) || null,
+          alvo_porta_winrm: comWinrm ? Number(winrm) : null } : {};
     if (diretorio) Object.assign(alvo, { alvo_autenticacao: "senha" });
     const r = await enviar("/api/recursos", { tipo, nome, ...alvo });
     if (!r.ok) {
@@ -65,7 +70,7 @@ function NovoRecurso({ aberto, aoFechar, aoCriar }: { aberto: boolean; aoFechar:
   };
   const doDiretorio = "A senha da conta fica no cofre. O Den a troca sozinho pela própria conta, por LDAPS (sem administrador do domínio), a cada tantos dias e depois de cada retirada, e descobre as contas privilegiadas do domínio.";
   const credencial: Record<string, string> = {
-    rdp: "A senha do Windows fica no cofre e o bastion entra com ela: quem acessa não a conhece. A troca automática dela ainda não é feita pelo Den.",
+    rdp: "A senha do Windows fica no cofre e o bastion entra com ela: quem acessa não a conhece. Com a porta do WinRM, o Den a troca sozinho pela própria conta e descobre as contas privilegiadas da máquina.",
     kubernetes: "O token da conta de serviço fica no cofre e o bastion fala com o cluster usando ele. Cada pessoa recebe um certificado próprio, revogado quando o acesso cai.",
     postgres: "A senha do banco fica no cofre e o bastion a busca na hora de entrar. Ninguém a vê de volta, e o Den a troca sozinho, com a própria conta, sem precisar de administrador.",
   };
@@ -103,7 +108,11 @@ function NovoRecurso({ aberto, aoFechar, aoCriar }: { aberto: boolean; aoFechar:
               </Stack>
             )}
             {bastion && !diretorio && protocolo !== "ssh" && <Text size="xs" c="dimmed">{credencial[protocolo] ?? credencial.postgres}</Text>}
-            {comBastion && !pelaChave && ROTACIONAVEIS.includes(protocolo) && (
+            {bastion && protocolo === "rdp" && (
+              <NumberInput label="Porta do WinRM (HTTPS)" placeholder="5986" min={1} max={65535} value={winrm} onChange={setWinrm}
+                description="Vazio: a senha fica no cofre e a troca é manual. Com a porta, o Den troca a senha e lista as contas da máquina." />
+            )}
+            {comBastion && !pelaChave && rotaciona && (
               <NumberInput label="Trocar a senha a cada (dias)" description="Além disso, ela é trocada depois de cada uso." min={1} max={365}
                 value={diasDeRotacao} onChange={setDiasDeRotacao} />
             )}
@@ -168,7 +177,7 @@ function SenhaDoServidor({ recurso, gerir, aoGravar, aoMudar }: { recurso: Recur
   const [aviso, setAviso] = useState<string | null>(null);
   const trocas = useDados<Troca[]>(historico ? `/api/recursos/${recurso.id}/rotacoes` : null);
   const ultima = recurso.credencial_trocada_em ?? recurso.credencial_gravada_em;
-  const rotaciona = ROTACIONAVEIS.includes(recurso.alvo_protocolo ?? "ssh");
+  const rotaciona = recurso.rotaciona;
   const trocarAgora = async () => {
     const r = await enviar(`/api/recursos/${recurso.id}/trocar-senha`);
     setAviso(r.ok ? "Troca na fila: em alguns segundos a senha nova está no cofre." : await detalhe(r));
