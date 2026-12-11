@@ -20,7 +20,7 @@ const ACOES: Record<string, string> = {
   "revisao.manter": "Manteve acesso na revisão", "revisao.revogar": "Tirou acesso na revisão",
   "credencial.trocada": "Trocou a senha do servidor", "credencial.troca_falhou": "Troca de senha falhou", "rotacao.pedida": "Pediu troca de senha",
   "rotacao.regra": "Mudou a regra de troca de senha", "gravacao.arquivada": "Arquivou gravação de sessão",
-  "credencial.gravada": "Gravou senha de servidor no cofre", "credencial.apagada": "Apagou senha de servidor do cofre",
+  "conformidade.exportada": "Exportou o relatório de conformidade", "credencial.gravada": "Gravou senha de servidor no cofre", "credencial.apagada": "Apagou senha de servidor do cofre",
 };
 
 export function Auditoria() {

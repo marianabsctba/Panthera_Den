@@ -58,6 +58,10 @@ definir DEN_PROVEDOR_INTERNO "http://127.0.0.1:8180/identidade/realms/den"
 # O bastion fica atrás da mesma borda da console: para quem usa, é tudo o Den.
 definir DEN_BASTION_PUBLICO "$PUBLICO"
 
+# Com DEN_FIPS=sim, a borda (a única porta para fora) roda o módulo FIPS 140-3 do Go: TLS 1.2 e 1.3 só com AES-GCM,
+# curvas P-256/P-384 e certificados RSA/ECDSA aprovados. Ver docs/conformidade/criptografia.md.
+if [ "$(valor DEN_FIPS || true)" = "sim" ]; then definir DEN_BORDA_GODEBUG "fips140=on"; else definir DEN_BORDA_GODEBUG ""; fi
+
 # Domínio de verdade tira certificado público; endereço local usa a autoridade própria da borda.
 case "${DOMINIO%%:*}" in
   localhost|*.local|*.test|*.internal|[0-9]*.[0-9]*.[0-9]*.[0-9]*) TLS="tls internal" ;;
@@ -210,7 +214,7 @@ fi
 # O reino do provedor nasce na primeira subida, com a pessoa administradora e uma senha temporária.
 if [ ! -f "$DESTINO/keycloak/den.json" ]; then
   [ -n "$EMAIL" ] || { echo "Na primeira instalação, informe --email da pessoa administradora." >&2; exit 2; }
-  SENHA_INICIAL="$(gerar 20)"
+  SENHA_INICIAL="$(gerar 20)Aa1"  # letra maiúscula, minúscula e número: a política do provedor pede
   PRIMEIRO="${NOME%% *}"; SOBRENOME="${NOME#* }"; [ "$SOBRENOME" = "$NOME" ] && SOBRENOME="Den"
   mkdir -p "$DESTINO/keycloak"
   # Os valores vão pelo ambiente, nunca colados no código: nome com aspas não quebra nada.

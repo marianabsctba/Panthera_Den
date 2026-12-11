@@ -97,7 +97,8 @@ rotas = rotas_da_api()
 registrar(f"a API lista as rotas dela ({len(rotas)})", len(rotas) > 80, len(rotas))
 
 print("== sem login")
-PUBLICAS = {"/api/saude", "/api/entrar", "/api/entrar/retorno", "/api/sair", "/{caminho:path}", "/api/v1/epm/agente"}
+PUBLICAS = {"/api/saude", "/api/entrar", "/api/entrar/retorno", "/api/sair", "/{caminho:path}", "/api/v1/epm/agente",
+           "/api/v1/epm/agente.ps1"}  # o código dos agentes é público: o segredo é a chave de instalação
 vazou = []
 for rota in rotas:
     if rota["caminho"] in PUBLICAS:
@@ -343,13 +344,13 @@ conta = httpx.get(f"{ADMIN_DO_PROVEDOR}/admin/realms/den/users", headers=ADMIN, 
 # O atacante troca a senha por uma dele e tira as ações da primeira entrada (como se já tivesse entrado e trocado).
 httpx.put(f"{ADMIN_DO_PROVEDOR}/admin/realms/den/users/{conta['id']}", headers=ADMIN, json={**conta, "requiredActions": []})
 httpx.put(f"{ADMIN_DO_PROVEDOR}/admin/realms/den/users/{conta['id']}/reset-password", headers=ADMIN,
-          json={"type": "password", "value": "senha-do-atacante-123", "temporary": False})
+          json={"type": "password", "value": "Senha-do-atacante-123", "temporary": False})
 # A vítima cadastra a mesma pessoa, como administradora: a conta já existia, então vem um código de vínculo.
 r = api(admin_v, "POST", "/api/identidades", json={"tipo": "pessoa", "nome": "Diretoria", "email": alvo_email, "perfil": "administrador"})
 codigo = r.json().get("codigo_de_vinculo")
 registrar("cadastrar quem já tinha conta não reaproveita a conta: gera um código de vínculo", r.status_code == 201 and codigo
           and not r.json().get("senha_temporaria"), r.text[:200])
-nav_atacante, r = entrar(alvo_email, "senha-do-atacante-123", f"vitima-{RODADA}")
+nav_atacante, r = entrar(alvo_email, "Senha-do-atacante-123", f"vitima-{RODADA}")
 registrar("quem controla a conta entra no provedor, mas não ganha sessão na vítima: o Den pede o código",
           r.status_code == 303 and r.headers.get("location") == "/?vincular=1" and api(nav_atacante, "GET", "/api/eu").status_code == 401,
           (r.status_code, r.headers.get("location")))
@@ -359,10 +360,10 @@ r = api(nav_atacante, "POST", "/api/entrar/vincular", json={"codigo": codigo})
 registrar("cinco códigos errados e nem o certo vale mais", r.status_code == 403 and api(nav_atacante, "GET", "/api/eu").status_code == 401, r.status_code)
 legitima = f"socia-{RODADA}@den.test"
 from apoio import conta_no_provedor  # noqa: E402
-conta_no_provedor(legitima, "senha-da-socia-123")
+conta_no_provedor(legitima, "Senha-da-socia-123")
 r = api(admin_v, "POST", "/api/identidades", json={"tipo": "pessoa", "nome": "Sócia", "email": legitima, "perfil": "membro"})
 codigo = r.json().get("codigo_de_vinculo")
-nav_socia, r = entrar(legitima, "senha-da-socia-123", f"vitima-{RODADA}")
+nav_socia, r = entrar(legitima, "Senha-da-socia-123", f"vitima-{RODADA}")
 r = api(nav_socia, "POST", "/api/entrar/vincular", json={"codigo": codigo.lower()})
 registrar("quem tem a conta e o código entra e fica com a conta ligada", r.status_code == 204 and api(nav_socia, "GET", "/api/eu").status_code == 200,
           r.status_code)

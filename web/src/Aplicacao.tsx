@@ -2,7 +2,7 @@ import { Alert, AppShell, Avatar, Box, Burger, Center, Group, Loader, Menu, Scro
 import { useDisclosure } from "@mantine/hooks";
 import {
   IconApi, IconAppWindow, IconBuildingSkyscraper, IconDeviceDesktopCog, IconDatabaseExport, IconChartHistogram, IconChecklist, IconChevronDown, IconDatabase, IconHierarchy2, IconKey, IconLockOpen, IconLogout, IconRadar2, IconAlertTriangle, IconPlugConnected, IconScale, IconServer2,
-  IconShieldLock, IconTerminal2, IconUsers,
+  IconCertificate, IconShieldLock, IconTerminal2, IconUsers,
 } from "@tabler/icons-react";
 import { Component, useEffect, useState, type ComponentType, type ReactNode } from "react";
 
@@ -15,6 +15,7 @@ import { Analise } from "./telas/Analise";
 import { Aplicacoes } from "./telas/Aplicacoes";
 import { Auditoria } from "./telas/Auditoria";
 import { Catalogo } from "./telas/Catalogo";
+import { Conformidade } from "./telas/Conformidade";
 import { Chaves } from "./telas/Chaves";
 import { Descobertas } from "./telas/Descobertas";
 import { Elevacao } from "./telas/Elevacao";
@@ -54,6 +55,7 @@ const GRUPOS: { titulo: string; itens: Item[] }[] = [
     { id: "papeis", rotulo: "Papéis", icone: IconHierarchy2, permissao: "ver_catalogo", tela: Papeis },
     { id: "segregacao", rotulo: "Segregação de funções", icone: IconScale, permissao: "ver_catalogo", tela: Segregacao },
     { id: "auditoria", rotulo: "Auditoria", icone: IconDatabase, permissao: "ver_auditoria", tela: Auditoria },
+    { id: "conformidade", rotulo: "Conformidade", icone: IconCertificate, permissao: "ver_auditoria", tela: Conformidade },
   ] },
   { titulo: "Administrar", itens: [
     { id: "aplicacoes", rotulo: "Aplicações e CI/CD", icone: IconAppWindow, permissao: "gerir_chaves", tela: Aplicacoes },

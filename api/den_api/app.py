@@ -26,7 +26,7 @@ from psycopg_pool import ConnectionPool
 # Os clientes do motor, do bastion e do provedor são os mesmos que os trabalhadores usam.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "trabalhador"))
 from den_api import (acessos, administracao, analise, catalogo, descoberta, entrada, epm, governanca, integracao, integracoes,  # noqa: E402
-                     maquinas, retirada)
+                     conformidade, maquinas, retirada)
 from den_api.nucleo import COOKIE, HORAS_DE_SESSAO, ler_env, origem, resumo_do_token, resumo_do_vinculo  # noqa: E402
 from den_trabalhador import autorizacao, bastion, cofre, comum, destinos, provedor  # noqa: E402
 
@@ -61,6 +61,7 @@ async def ciclo_de_vida(app):
     app.state.bastion = bastion.Bastion.do_env(valores) if valores.get("DEN_BASTION_CHAVE") else None
     # Onde as aplicações web atrás do bastion abrem (infra/subir.sh).
     app.state.aplicacoes = valores.get("DEN_APLICACOES_PUBLICO")
+    app.state.ociosa = min(max(int(valores.get("DEN_SESSAO_OCIOSA_MINUTOS", "15") or 15), 1), 480)
     # Em várias máquinas (infra/cluster/subir.sh), a tela da alta disponibilidade sonda os nós de todas.
     app.state.cluster = None
     if valores.get("DEN_CLUSTER") == "sim":
@@ -85,7 +86,7 @@ async def ciclo_de_vida(app):
 
 app = FastAPI(title="Panthera Den", description="Identidade, governança e acesso privilegiado. Powered by Mariana BS.",
               lifespan=ciclo_de_vida, docs_url=None, redoc_url=None, openapi_url=None)
-for modulo in (catalogo, acessos, administracao, integracao, governanca, descoberta, retirada, maquinas, analise, integracoes, epm):
+for modulo in (catalogo, acessos, administracao, integracao, governanca, descoberta, retirada, maquinas, analise, integracoes, epm, conformidade):
     app.include_router(modulo.rotas)
 
 

@@ -63,6 +63,7 @@ O Den guarda quem existe em cada organização, o que cada um pode pedir, quem a
 
 **Provar**
 - Trilha de auditoria que só acrescenta, encadeada por organização: alterar um registro por fora quebra a cadeia, e a tela mostra onde.
+- Prontidão para auditoria de ISO 27001, SOC 2 e PCI DSS 4.0, na tela **Conformidade**: cada controle avaliado na hora (segundo fator de cada pessoa, contas paradas, desligados com acesso, privilégio sem prazo, segregação, revisões, senhas fora do prazo, trilha conferida, cópias e outros), com o relatório para quem audita em JSON ou planilha, carimbado com o topo da trilha e registrado nela. A sessão cai com 15 minutos sem uso, e a borda pode rodar com o módulo FIPS 140-3 (`DEN_FIPS=sim`). O mapa de cada controle está em [docs/conformidade](docs/conformidade/README.md).
 
 ## Como funciona
 
@@ -159,6 +160,7 @@ O primeiro comando gera o par de chaves das cópias: a pública fica no `.env`, 
 | Entender o desenho, as decisões e as fases | [docs/arquitetura.md](docs/arquitetura.md) |
 | Relatar uma falha de segurança | [SECURITY.md](SECURITY.md) |
 | Ver o pentest e o que foi corrigido | [docs/pentest-2026-12.md](docs/pentest-2026-12.md) |
+| Preparar uma auditoria (ISO 27001, SOC 2, PCI DSS) | [docs/conformidade](docs/conformidade/README.md) |
 
 ## Desenvolver e testar
 

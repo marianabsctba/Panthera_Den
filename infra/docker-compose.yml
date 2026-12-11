@@ -245,6 +245,9 @@ services:
   borda:
     image: caddy:2.11-alpine
     container_name: den-borda
+    # DEN_FIPS=sim liga o módulo FIPS 140-3 do Go: o TLS da borda só negocia o que a norma aprova.
+    environment:
+      GODEBUG: ${DEN_BORDA_GODEBUG:-}
     network_mode: host
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro

@@ -330,6 +330,8 @@ YAML
   BASTIONS="$(for ip in "${LISTA_COMPLETAS[@]}"; do printf 'https://%s:8889 ' "$ip"; done)"
   PORTA_DAS_APLICACOES="$(valor DEN_APLICACOES_PORTA || true)"; PORTA_DAS_APLICACOES="${PORTA_DAS_APLICACOES:-8444}"
   REDIRECIONAR=""; case "$DOMINIO" in *:*) REDIRECIONAR="auto_https disable_redirects" ;; esac
+  # DEN_FIPS=sim: a borda com o módulo FIPS 140-3 do Go (ver infra/subir.sh).
+  if [ "$(valor DEN_FIPS || true)" = "sim" ]; then definir DEN_BORDA_GODEBUG "fips140=on"; else definir DEN_BORDA_GODEBUG ""; fi
   # Como a borda de uma máquina só (infra/subir.sh), com três diferenças: o certificado é o da célula (igual nas
   # bordas), a API e o provedor são os desta máquina (o balanceador já escolheu a máquina), e o cofre e o bastion são
   # os de todas as máquinas, pela autoridade da célula.
@@ -501,7 +503,7 @@ if [ ! -f "$DESTINO/keycloak/den.json" ]; then
   mkdir -p "$DESTINO/keycloak"
   EMAIL="$(valor DEN_PRIMEIRO_EMAIL)"; NOME="$(valor DEN_PRIMEIRO_NOME)"
   PRIMEIRO="${NOME%% *}"; SOBRENOME="${NOME#* }"; [ "$SOBRENOME" = "$NOME" ] && SOBRENOME="Den"
-  SENHA_INICIAL="$(gerar 20)"
+  SENHA_INICIAL="$(gerar 20)Aa1"  # letra maiúscula, minúscula e número: a política do provedor pede
   SEGREDO="$(valor DEN_CLIENTE_SEGREDO)" PUBLICO="$(valor DEN_ENDERECO_PUBLICO)" EMAIL="$EMAIL" PRIMEIRO="$PRIMEIRO" SOBRENOME="$SOBRENOME" SENHA="$SENHA_INICIAL" \
     python3.12 - "$INFRA/keycloak/den.modelo.json" "$DESTINO/keycloak/den.json" <<'PY'
 import json, os, sys

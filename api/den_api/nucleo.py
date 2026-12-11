@@ -58,7 +58,8 @@ def sessao_atual(request: Request):
     if not token or len(token) > 100:
         raise HTTPException(status_code=401)
     with request.app.state.banco.connection() as con:
-        linha = con.execute("SELECT * FROM den_sessao(%s)", (resumo_do_token(token),)).fetchone()
+        # Sem uso por DEN_SESSAO_OCIOSA_MINUTOS (padrão 15, o do PCI DSS 8.2.8), a sessão cai e a pessoa entra de novo.
+        linha = con.execute("SELECT * FROM den_sessao(%s, %s)", (resumo_do_token(token), getattr(request.app.state, "ociosa", 15))).fetchone()
     if not linha:
         raise HTTPException(status_code=401)
     return linha

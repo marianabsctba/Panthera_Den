@@ -66,6 +66,7 @@ def main():
     valores = ler_env(sys.argv[1])
     publico = valores["DEN_ENDERECO_PUBLICO"]
     admin = Admin(valores["KEYCLOAK_ADMIN_SENHA"])
+    ociosa = min(max(int(valores.get("DEN_SESSAO_OCIOSA_MINUTOS", "15") or 15), 1), 480)
 
     admin.pedir("PUT", "", {
         "displayName": "Panthera Den", "loginTheme": "den",
@@ -74,6 +75,16 @@ def main():
         "webAuthnPolicyPasswordlessPasskeysEnabled": True,
         "webAuthnPolicyPasswordlessRpEntityName": "Panthera Den",
         "webAuthnPolicyPasswordlessUserVerificationRequirement": "required",
+        # Senha (PCI DSS 8.3.6 e 8.3.7): 12 caracteres, com letra e número, diferente das 5 últimas.
+        "passwordPolicy": "length(12) and digits(1) and lowerCase(1) and upperCase(1) and notUsername and notEmail and passwordHistory(5)",
+        # Bloqueio (8.3.4): depois de 10 senhas erradas, 30 minutos sem entrar.
+        "bruteForceProtected": True, "permanentLockout": False, "failureFactor": 10,
+        "waitIncrementSeconds": 1800, "maxFailureWaitSeconds": 1800, "maxDeltaTimeSeconds": 43200,
+        # Sessão ociosa (8.2.8): a do provedor cai junto com a da console.
+        "ssoSessionIdleTimeout": ociosa * 60,
+        # As entradas e as mudanças de administração ficam um ano (10.5.1); a trilha do Den, para sempre.
+        "eventsEnabled": True, "eventsExpiration": 365 * 86400, "adminEventsEnabled": True, "adminEventsDetailsEnabled": True,
+        "attributes": {**(admin.pedir("GET", "").get("attributes") or {}), "adminEventsExpiration": str(365 * 86400)},
     })
 
     # Toda conta nova cadastra o autenticador na primeira entrada, venha de onde vier.

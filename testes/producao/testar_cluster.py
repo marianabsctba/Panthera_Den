@@ -155,7 +155,7 @@ def entrar(email, senha, organizacao):
 
 def pessoa_de_teste():
     """Uma conta no provedor (pela máquina 1, onde a administração dele escuta) e a identidade de plataforma no Den."""
-    email, senha = f"cluster-{RODADA}@den.test", secrets.token_urlsafe(18)
+    email, senha = f"cluster-{RODADA}@den.test", secrets.token_urlsafe(18) + "Aa1"
     script = f"""
 import httpx
 base = "http://127.0.0.1:8180/identidade"

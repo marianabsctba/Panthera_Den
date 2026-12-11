@@ -80,3 +80,10 @@ class Provedor:
 
     def liberar(self, sujeito):
         self._ligar(sujeito, True)
+
+    def segundo_fator(self, sujeito):
+        """A conta tem segundo fator (autenticador ou passkey)? None se ela não existe mais no provedor."""
+        r = self._pedir("GET", f"/users/{sujeito}/credentials", aceitos=(200, 404))
+        if r.status_code == 404:
+            return None
+        return any(c.get("type") in ("otp", "webauthn", "webauthn-passwordless") for c in r.json())

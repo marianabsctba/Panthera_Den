@@ -99,7 +99,7 @@ def conta_existe(email):
 
 def pessoa(org_id, nome, perfil, email=None):
     email = email or f"{nome.lower()}-{RODADA}@den.test"
-    senha = secrets.token_urlsafe(18)
+    senha = secrets.token_urlsafe(18) + "Aa1"  # a política do provedor pede maiúscula, minúscula e número
     banco.execute("INSERT INTO identidades (organizacao_id, tipo, nome, email, perfil) VALUES (%s, 'pessoa', %s, %s, %s)", (org_id, nome, email, perfil))
     sujeito = conta_no_provedor(email, senha) if not conta_existe(email) else None
     if sujeito:
