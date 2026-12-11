@@ -186,9 +186,10 @@ def ver_copias(request: Request, sessao=Depends(exige_plataforma)):
     return {**situacao, "registros": linhas}
 
 
-def _sondar(endereco, rota, timeout=1.5):
+def _sondar(endereco, rota, timeout=1.5, ca=None):
     try:
-        return httpx.get(f"http://{endereco}{rota}", timeout=timeout).status_code
+        url = endereco if "://" in endereco else f"http://{endereco}"
+        return httpx.get(f"{url}{rota}", timeout=timeout, verify=ca or True).status_code
     except httpx.HTTPError:
         return None
 
@@ -202,7 +203,10 @@ def ver_alta_disponibilidade(request: Request, sessao=Depends(exige_plataforma))
                                      FROM processos WHERE visto_em > now() - interval '1 hour' ORDER BY nome, maquina, detalhe, pid""").fetchall()
         reservas = con.execute("SELECT * FROM den_estado_da_replicacao()").fetchall()
         trocas = con.execute("SELECT quando, detalhes FROM eventos_da_instalacao WHERE tipo = 'troca_de_banco' ORDER BY quando DESC LIMIT 10").fetchall()
-    nos_do_banco = ["den_banco_1", "den_banco_2"]
+        cluster = request.app.state.cluster
+        vez = con.execute("SELECT * FROM den_vez_do_bastion()").fetchone() if cluster else None
+    # Em várias máquinas, os nós do banco são os do Patroni (um por máquina completa), e o primário é quem os outros seguem.
+    nos_do_banco = cluster["banco"] if cluster else ["den_banco_1", "den_banco_2"]
     nomes_das_reservas = {r["no"] for r in reservas}
     primario = next((n for n in nos_do_banco if n not in nomes_das_reservas), None)
     banco = [{"no": n, "papel": "primário" if n == primario else "reserva",
@@ -210,9 +214,17 @@ def ver_alta_disponibilidade(request: Request, sessao=Depends(exige_plataforma))
               "atraso_bytes": next((r["atraso_bytes"] for r in reservas if r["no"] == n), None),
               "sincrona": next((r["sincrona"] for r in reservas if r["no"] == n), None)} for n in nos_do_banco]
     cofre = []
-    for i, endereco in enumerate(os.getenv("DEN_COFRE_NOS", "127.0.0.1:8210 127.0.0.1:8212 127.0.0.1:8214").split(), 1):
-        codigo = _sondar(endereco, "/v1/sys/health")
-        cofre.append({"no": f"cofre {i}", "estado": {200: "ativo", 429: "seguidor", 473: "seguidor"}.get(codigo, "fora" if codigo is None else f"com problema ({codigo})")})
-    motor = [{"no": f"motor {i}", "estado": "de pé" if _sondar(endereco, "/healthz") == 200 else "fora"}
-             for i, endereco in enumerate(os.getenv("DEN_FGA_NOS", "127.0.0.1:8280 127.0.0.1:8282").split(), 1)]
-    return {"processos": processos, "banco": banco, "cofre": cofre, "motor": motor, "trocas_de_banco": trocas}
+    nos_do_cofre = cluster["cofre"] if cluster else [(f"cofre {i}", e) for i, e in enumerate(
+        os.getenv("DEN_COFRE_NOS", "127.0.0.1:8210 127.0.0.1:8212 127.0.0.1:8214").split(), 1)]
+    for nome, endereco in nos_do_cofre:
+        codigo = _sondar(endereco, "/v1/sys/health", ca=cluster["ca"] if cluster else None)
+        cofre.append({"no": nome, "estado": {200: "ativo", 429: "seguidor", 473: "seguidor"}.get(codigo, "fora" if codigo is None else f"com problema ({codigo})")})
+    # O motor de cada máquina só escuta nela: daqui, a tela vê o desta máquina (as outras aparecem pelos processos).
+    nos_do_motor = [(f"motor da máquina {cluster['maquina']}", "127.0.0.1:8280")] if cluster else [(f"motor {i}", e) for i, e in enumerate(
+        os.getenv("DEN_FGA_NOS", "127.0.0.1:8280 127.0.0.1:8282").split(), 1)]
+    motor = [{"no": nome, "estado": "de pé" if _sondar(endereco, "/healthz") == 200 else "fora"} for nome, endereco in nos_do_motor]
+    resposta = {"processos": processos, "banco": banco, "cofre": cofre, "motor": motor, "trocas_de_banco": trocas}
+    if cluster:
+        resposta["maquina"] = cluster["maquina"]
+        resposta["bastion"] = {"maquina": vez["maquina"], "retrato_em": vez["feito_em"]} if vez else None
+    return resposta

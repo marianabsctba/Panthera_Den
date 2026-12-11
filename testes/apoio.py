@@ -43,7 +43,8 @@ def esperar(condicao, segundos=10):
     return condicao()
 
 
-banco = psycopg.connect(f"postgresql://den_admin:{VALORES['BANCO_SENHA']}@{VALORES['DEN_BANCO_ENDERECO']}/den", autocommit=True, row_factory=dict_row)
+OPCOES_DO_BANCO = f"?{VALORES['DEN_BANCO_OPCOES']}" if VALORES.get("DEN_BANCO_OPCOES") else ""
+banco = psycopg.connect(f"postgresql://den_admin:{VALORES['BANCO_SENHA']}@{VALORES['DEN_BANCO_ENDERECO']}/den{OPCOES_DO_BANCO}", autocommit=True, row_factory=dict_row)
 motor = autorizacao.Motor.do_env(VALORES)
 portao = bastion.Bastion.do_env(VALORES)
 

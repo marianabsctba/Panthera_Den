@@ -122,6 +122,21 @@ sudo bash infra/trocar_banco.sh
 
 Com o primário caído, o vigia troca sozinho em menos de 30 segundos (`DEN_TROCA_AUTOMATICA=nao` desliga; `--caiu` faz a mão).
 
+#### Em várias máquinas
+
+Para aguentar a perda de uma máquina inteira: três máquinas (duas completas e uma testemunha pequena, que só vota), com um balanceador na frente das duas completas. Os votos são do etcd, o banco troca de primário pelo Patroni, o cofre tem um nó em cada máquina, o provedor de identidade roda nas duas e o bastion roda em uma por vez, com reserva (detalhes em [docs/arquitetura.md](docs/arquitetura.md)).
+
+```bash
+# na máquina 1
+sudo bash infra/cluster/subir.sh preparar --maquinas "10.0.0.1 10.0.0.2 10.0.0.3" --dominio den.empresa.com --email voce@empresa.com
+# em cada outra, com o pacote dela (/opt/panthera-den/cluster/pacote-N.tar.gz, levado por canal seguro)
+sudo bash infra/cluster/subir.sh juntar pacote-N.tar.gz
+# em todas
+sudo bash infra/cluster/subir.sh
+```
+
+O ensaio inteiro roda numa máquina só, com três máquinas de teste em contêineres: `sudo bash testes/producao/maquinas/montar.sh`, depois `testes/producao/testar_cluster.py`, e `montar.sh desmontar` no fim.
+
 ### Cópia de segurança
 
 ```bash
@@ -167,7 +182,7 @@ O `infra/laboratorio.sh` sobe um servidor SSH de laboratório em `127.0.0.1:2242
 | `testes/fase0` | entrada pelo provedor, isolamento, perfis, pedidos, motor de autorização, vencimento, desligamento e auditoria |
 | `testes/fase1` | contas no provedor, autenticador obrigatório, chaves de API, acesso privilegiado pelo bastion, senhas no cofre e a rotação delas, bancos PostgreSQL e MySQL, área de trabalho remota e Kubernetes pelo bastion, a descoberta de contas privilegiadas, as contas do Active Directory, as locais do Windows e as da AWS, as chaves SSH das contas, as aplicações web, o SQL Server, o Oracle e os equipamentos de rede, a retirada de senha com controle duplo, os segredos para aplicações e CI/CD, a análise de sessão em tempo real, as integrações com SIEM, Jira e ServiceNow, o privilégio mínimo nas máquinas Linux e Windows (EPM), e uma sessão SSH de verdade, do pedido à gravação arquivada |
 | `testes/fase2` | papéis, entrada e mudança de área, segregação de funções e revisões de acesso |
-| `testes/producao` | cópia de segurança cifrada, cópia estragada recusada e ensaio de restauração; alta disponibilidade, derrubando cada parte com pedidos chegando; o cofre aberto pelo HSM e a migração da chave estática para ele; o pentest automatizado, com um ataque por achado corrigido |
+| `testes/producao` | cópia de segurança cifrada, cópia estragada recusada e ensaio de restauração; alta disponibilidade, derrubando cada parte com pedidos chegando; em várias máquinas, derrubando uma máquina inteira e partindo a rede; o cofre aberto pelo HSM e a migração da chave estática para ele; o pentest automatizado, com um ataque por achado corrigido |
 
 A console fica em `web/`. Para mexer nela com recarga automática:
 

@@ -28,7 +28,8 @@ def ler_env():
 
 def url(valores, papel, chave_da_senha):
     endereco = os.getenv("DEN_BANCO_ENDERECO", valores.get("DEN_BANCO_ENDERECO", "127.0.0.1:5455"))
-    return f"postgresql://{papel}:{valores[chave_da_senha]}@{endereco}/den"
+    opcoes = valores.get("DEN_BANCO_OPCOES")
+    return f"postgresql://{papel}:{valores[chave_da_senha]}@{endereco}/den" + (f"?{opcoes}" if opcoes else "")
 
 
 def banco(valores, papel, chave_da_senha):

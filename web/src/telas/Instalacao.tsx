@@ -16,7 +16,11 @@ interface Copias {
 
 interface Processo { nome: string; maquina: string; pid: number; detalhe: string | null; visto_em: string; vivo: boolean }
 interface No { no: string; estado: string; papel?: string; atraso_bytes?: number | null; sincrona?: boolean | null }
-interface AltaDisponibilidade { processos: Processo[]; banco: No[]; cofre: No[]; motor: No[]; trocas_de_banco: { quando: string; detalhes: Record<string, string | number> }[] }
+interface AltaDisponibilidade {
+  processos: Processo[]; banco: No[]; cofre: No[]; motor: No[]; trocas_de_banco: { quando: string; detalhes: Record<string, string | number> }[];
+  // Só em várias máquinas: a máquina que respondeu e onde o bastion está rodando, com o último retrato dele.
+  maquina?: string; bastion?: { maquina: string; retrato_em: string } | null;
+}
 
 const PARTES: [string, string][] = [
   ["api", "API"], ["propagador", "Propagador"], ["expirador", "Expirador"], ["arquivador", "Arquivador"], ["rotacionador", "Rotacionador"],
@@ -63,6 +67,13 @@ function AltaDisponibilidadePainel() {
     { parte: "Banco", oque: <Nos nos={dados.banco} />, nota: dados.banco.some((n) => n.estado === "fora") ? "sem reserva: se o primário cair, o Den para" : "a reserva recebe cada mudança e assume sozinha se o primário cair" },
     { parte: "Cofre", oque: <Nos nos={dados.cofre} />, nota: `${dados.cofre.filter((n) => n.estado !== "fora").length} de ${dados.cofre.length} nós; com a maioria de pé, segue` },
     { parte: "Motor de autorização", oque: <Nos nos={dados.motor} />, nota: "a borda manda para o que estiver de pé" },
+    ...(dados.maquina ? [{
+      parte: "Bastion",
+      oque: dados.bastion
+        ? <Badge size="sm" variant="light" tt="none" color="green">na máquina {dados.bastion.maquina}</Badge>
+        : <Badge size="sm" variant="light" tt="none" color="orange">sem retrato ainda</Badge>,
+      nota: dados.bastion ? <>uma máquina por vez; se ela cair, outra assume com o retrato de <Data valor={dados.bastion.retrato_em} /></> : "o retrato sai no primeiro minuto do bastion no ar",
+    }] : []),
   ];
   return (
     <Painel titulo="Alta disponibilidade">
@@ -72,6 +83,7 @@ function AltaDisponibilidadePainel() {
           { titulo: "Agora", celula: (l) => l.oque },
           { titulo: "", celula: (l) => <Text size="xs" c="dimmed">{l.nota}</Text> },
         ]} />
+        {dados.maquina && <Text size="xs" c="dimmed">Célula em várias máquinas: esta tela foi montada pela máquina {dados.maquina}.</Text>}
         {dados.trocas_de_banco.length > 0 && (
           <Text size="xs" c="dimmed">Última troca do banco: <Data valor={dados.trocas_de_banco[0].quando} />, {String(dados.trocas_de_banco[0].detalhes.motivo)}, de {String(dados.trocas_de_banco[0].detalhes.de)} para {String(dados.trocas_de_banco[0].detalhes.para)}, escritas paradas por {String(dados.trocas_de_banco[0].detalhes.segundos)} s.</Text>
         )}

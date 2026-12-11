@@ -1,0 +1,197 @@
+# Uma máquina de uma célula do Den em várias máquinas (infra/cluster/subir.sh). Tudo na rede da máquina: as partes que
+# falam com as outras máquinas escutam no endereço dela (DEN_IP), com TLS da autoridade da célula; o resto, só em
+# 127.0.0.1. Todas as máquinas rodam o etcd e o cofre (os votos); as completas rodam também o banco, o provedor, o
+# motor, a borda e o bastion (este só na máquina que tem a vez, infra/cluster/vigia_do_bastion.py).
+x-certificados: &certificados ./cluster/certificados:/certificados:ro
+
+services:
+  # Quem decide: três membros, um por máquina. A maioria escolhe o primário do banco e a vez do bastion.
+  etcd:
+    image: quay.io/coreos/etcd:${ETCD_VERSAO}
+    container_name: den-etcd
+    network_mode: host
+    command:
+      - etcd
+      - --name=den-etcd-${DEN_MAQUINA}
+      - --data-dir=/etcd
+      - --listen-peer-urls=https://${DEN_IP}:2380
+      - --initial-advertise-peer-urls=https://${DEN_IP}:2380
+      - --listen-client-urls=https://${DEN_IP}:2379,https://127.0.0.1:2379
+      - --advertise-client-urls=https://${DEN_IP}:2379
+      - --initial-cluster=${DEN_ETCD_MEMBROS}
+      - --initial-cluster-state=new
+      - --initial-cluster-token=den
+      - --client-cert-auth
+      - --trusted-ca-file=/certificados/ca.crt
+      - --cert-file=/certificados/maquina.crt
+      - --key-file=/certificados/maquina.key
+      - --peer-client-cert-auth
+      - --peer-trusted-ca-file=/certificados/ca.crt
+      - --peer-cert-file=/certificados/maquina.crt
+      - --peer-key-file=/certificados/maquina.key
+      - --auto-compaction-retention=1
+    volumes:
+      - den-etcd:/etcd
+      - *certificados
+    healthcheck:
+      test: ["CMD", "etcdctl", "--endpoints=https://127.0.0.1:2379", "--cacert=/certificados/ca.crt", "--cert=/certificados/maquina.crt",
+             "--key=/certificados/maquina.key", "endpoint", "health"]
+      interval: 5s
+      timeout: 5s
+      retries: 120
+    restart: unless-stopped
+
+  # O banco: o PostgreSQL com o Patroni. Um nó por máquina completa; o etcd diz qual é o primário.
+  banco:
+    image: den-banco-ha:18
+    container_name: den-banco
+    profiles: ["completa"]
+    network_mode: host
+    environment:
+      KEYCLOAK_SENHA: ${KEYCLOAK_BANCO_SENHA}
+      OPENFGA_SENHA: ${OPENFGA_BANCO_SENHA}
+      PATRONICTL_CONFIG_FILE: /den/patroni.yml
+    volumes:
+      - den-banco-ha:/var/lib/postgresql/data
+      - ./cluster/patroni.yml:/etc/patroni/patroni.yml:ro
+      - ./cluster/depois_de_criar.sh:/den/depois_de_criar.sh:ro
+      - *certificados
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -q -h 127.0.0.1 -U den_admin -d postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 120
+      start_period: 30s
+    stop_grace_period: 30s
+    restart: unless-stopped
+
+  # Cofre: um nó por máquina, no mesmo cluster Raft, com TLS entre eles e para quem pergunta.
+  cofre:
+    image: den-cofre:${OPENBAO_VERSAO}
+    container_name: den-cofre
+    network_mode: host
+    command: ["server", "-config=/openbao/config/den.hcl"]
+    volumes:
+      - ./cluster/cofre.hcl:/openbao/config/den.hcl:ro
+      - ./cofre/chave:/openbao/chave:ro
+      - ./cluster/certificados-cofre:/certificados:ro
+      - den-cofre:/openbao/file
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- --no-check-certificate 'https://127.0.0.1:8200/v1/sys/health?standbyok=true' >/dev/null 2>&1"]
+      interval: 5s
+      timeout: 5s
+      retries: 120
+    restart: unless-stopped
+
+  identidade:
+    image: quay.io/keycloak/keycloak:${KEYCLOAK_VERSAO}
+    container_name: den-identidade
+    profiles: ["completa"]
+    network_mode: host
+    command: ["start", "--import-realm"]
+    environment:
+      KC_DB: postgres
+      # As duas máquinas do banco: o driver acha o primário e, na troca, reconecta no novo.
+      KC_DB_URL: jdbc:postgresql://${DEN_BANCO_ENDERECO}/keycloak?targetServerType=primary&sslmode=verify-full&sslrootcert=/certificados/ca.crt
+      KC_DB_USERNAME: keycloak
+      KC_DB_PASSWORD: ${KEYCLOAK_BANCO_SENHA}
+      KC_HOSTNAME: ${DEN_ENDERECO_PUBLICO}/identidade
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+      KC_HTTP_RELATIVE_PATH: /identidade
+      KC_HTTP_ENABLED: "true"
+      KC_HTTP_HOST: 127.0.0.1
+      KC_HTTP_PORT: "8180"
+      KC_HTTP_MANAGEMENT_PORT: "9180"
+      KC_HTTP_MANAGEMENT_RELATIVE_PATH: /
+      KC_PROXY_HEADERS: xforwarded
+      KC_HEALTH_ENABLED: "true"
+      KC_METRICS_ENABLED: "true"
+      # O cache das sessões dividido entre as cópias, que se acham pelo banco e falam entre si com mTLS.
+      KC_CACHE: ispn
+      KC_CACHE_EMBEDDED_NETWORK_BIND_ADDRESS: ${DEN_IP}
+      KC_BOOTSTRAP_ADMIN_USERNAME: den-instalacao
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_SENHA}
+      JAVA_OPTS_KC_HEAP: ${DEN_KEYCLOAK_MEMORIA:--XX:MaxRAMPercentage=50}
+    volumes:
+      - ./keycloak/den.json:/opt/keycloak/data/import/den.json:ro
+      - ./keycloak/temas/den:/opt/keycloak/themes/den:ro
+      - ./cluster/certificados/ca.crt:/certificados/ca.crt:ro
+    healthcheck:
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/9180 && printf 'GET /health/ready HTTP/1.1\\r\\nHost: 127.0.0.1\\r\\nConnection: close\\r\\n\\r\\n' >&3 && grep -q '\"UP\"' <&3"]
+      interval: 10s
+      timeout: 5s
+      retries: 90
+      start_period: 60s
+    restart: unless-stopped
+
+  autorizacao-esquema:
+    image: openfga/openfga:${OPENFGA_VERSAO}
+    container_name: den-autorizacao-esquema
+    profiles: ["manutencao"]
+    network_mode: host
+    command: ["migrate"]
+    environment:
+      OPENFGA_DATASTORE_ENGINE: postgres
+      OPENFGA_DATASTORE_URI: postgres://openfga:${OPENFGA_BANCO_SENHA}@${DEN_BANCO_ENDERECO}/openfga?target_session_attrs=read-write&sslmode=verify-full&sslrootcert=/certificados/ca.crt
+    volumes:
+      - ./cluster/certificados/ca.crt:/certificados/ca.crt:ro
+
+  autorizacao:
+    image: openfga/openfga:${OPENFGA_VERSAO}
+    container_name: den-autorizacao
+    profiles: ["completa"]
+    network_mode: host
+    command: ["run"]
+    environment:
+      OPENFGA_HTTP_ADDR: 127.0.0.1:8280
+      OPENFGA_GRPC_ADDR: 127.0.0.1:8281
+      OPENFGA_DATASTORE_ENGINE: postgres
+      OPENFGA_DATASTORE_URI: postgres://openfga:${OPENFGA_BANCO_SENHA}@${DEN_BANCO_ENDERECO}/openfga?target_session_attrs=read-write&sslmode=verify-full&sslrootcert=/certificados/ca.crt
+      OPENFGA_DATASTORE_MAX_OPEN_CONNS: "60"
+      OPENFGA_AUTHN_METHOD: preshared
+      OPENFGA_AUTHN_PRESHARED_KEYS: ${DEN_FGA_CHAVE}
+      OPENFGA_PLAYGROUND_ENABLED: "false"
+      OPENFGA_METRICS_ENABLED: "false"
+      OPENFGA_LOG_FORMAT: json
+      OPENFGA_CHECK_QUERY_CACHE_ENABLED: "true"
+    volumes:
+      - ./cluster/certificados/ca.crt:/certificados/ca.crt:ro
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/grpc_health_probe", "-addr=127.0.0.1:8281"]
+      interval: 5s
+      timeout: 5s
+      retries: 120
+    restart: unless-stopped
+
+  # O bastion não sobe sozinho: quem o liga e desliga é o vigia, só na máquina que tem a vez no etcd.
+  bastion:
+    image: ghcr.io/warp-tech/warpgate:${WARPGATE_VERSAO}
+    container_name: den-bastion
+    profiles: ["bastion"]
+    command: ["run", "--enable-admin-token"]
+    network_mode: host
+    environment:
+      WARPGATE_ADMIN_TOKEN: ${DEN_BASTION_CHAVE}
+      SSL_CERT_FILE: /data/confianca.pem
+    volumes:
+      - ./bastion:/data
+    restart: "no"
+
+  borda:
+    image: caddy:2.11-alpine
+    container_name: den-borda
+    profiles: ["completa"]
+    network_mode: host
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - *certificados
+      - den-borda-dados:/data
+      - den-borda-config:/config
+    restart: unless-stopped
+
+volumes:
+  den-etcd:
+  den-banco-ha:
+  den-cofre:
+  den-borda-dados:
+  den-borda-config:

@@ -44,12 +44,17 @@ install -m 644 "$PASTA/kubernetes.crt" "$DESTINO/bastion-kubernetes.crt"
 
 # Confiança: as autoridades públicas mais a da borda, que assina o endereço local do provedor.
 RAIZ_DA_BORDA="$(docker exec den-borda cat /data/caddy/pki/authorities/local/root.crt 2>/dev/null || true)"
+# Em várias máquinas, a borda se apresenta com o certificado da autoridade da célula (infra/cluster/subir.sh).
+[ -f "$DESTINO/cluster/certificados/ca.crt" ] && RAIZ_DA_BORDA="$(cat "$DESTINO/cluster/certificados/ca.crt")"
+# E a parte web do bastion escuta na rede da máquina: a borda das outras máquinas a alcança, com TLS da célula.
+ESCUTA_WEB="127.0.0.1:8889"
+[ "$(valor DEN_CLUSTER || true)" = sim ] && ESCUTA_WEB="0.0.0.0:8889"
 { cat /etc/ssl/certs/ca-certificates.crt; printf '%s\n' "$RAIZ_DA_BORDA"; } >"$PASTA/confianca.pem.novo"
 
 # Login pelo provedor do Den, reescrito a cada subida a partir do .env.
-python3.12 - "$PASTA/warpgate.yaml" "$(valor DEN_ENDERECO_PUBLICO)" "$(valor DEN_BASTION_SSO_SEGREDO)" <<'PY'
+python3.12 - "$PASTA/warpgate.yaml" "$(valor DEN_ENDERECO_PUBLICO)" "$(valor DEN_BASTION_SSO_SEGREDO)" "$ESCUTA_WEB" <<'PY'
 import re, sys
-caminho, publico, segredo = sys.argv[1:4]
+caminho, publico, segredo, escuta = sys.argv[1:5]
 texto = open(caminho, encoding="utf-8").read()
 bloco = (
     "sso_providers:\n"
@@ -71,7 +76,7 @@ texto = re.sub(r"^sso_providers:.*?(?=^[a-z_]+:)", bloco, texto, count=1, flags=
 porta_publica = publico.rsplit(":", 1)[1] if publico.count(":") == 2 else "443"
 def secao_http(m):
     s = m.group(0)
-    s = re.sub(r"^  listen: .*$", "  listen: '127.0.0.1:8889'", s, count=1, flags=re.M)
+    s = re.sub(r"^  listen: .*$", f"  listen: '{escuta}'", s, count=1, flags=re.M)
     s = re.sub(r"^  external_port: .*$", f"  external_port: {porta_publica}", s, count=1, flags=re.M)
     s = re.sub(r"^  trust_x_forwarded_headers: .*$", "  trust_x_forwarded_headers: true", s, count=1, flags=re.M)
     return s

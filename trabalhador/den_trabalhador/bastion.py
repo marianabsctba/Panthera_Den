@@ -20,8 +20,10 @@ PROVEDOR = "den"
 
 class Bastion:
     def __init__(self, endereco, chave, tempo=10.0):
-        # O bastion responde só em 127.0.0.1, com certificado próprio: a confiança vem de ser a mesma máquina.
-        if not endereco.startswith(("https://127.0.0.1:", "https://localhost:")):
+        # O bastion responde só em 127.0.0.1, com certificado próprio: a confiança vem de ser a mesma máquina. Em várias
+        # máquinas, o endereço é a borda daqui (http://127.0.0.1:8292), que leva ao bastion da máquina que tem a vez
+        # conferindo o certificado dele pela autoridade da célula (infra/cluster/subir.sh).
+        if not endereco.startswith(("https://127.0.0.1:", "https://localhost:")) and endereco.rstrip("/") != "http://127.0.0.1:8292":
             raise ValueError("o bastion precisa estar nesta máquina")
         self.http = httpx.Client(base_url=endereco.rstrip("/") + "/@warpgate/admin/api", timeout=tempo, verify=False,
                                  headers={"X-Warpgate-Token": chave})

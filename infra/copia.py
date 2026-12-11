@@ -237,7 +237,8 @@ def _resumo(caminho):
 
 
 def _banco_admin(valores):
-    return psycopg.connect(f"postgresql://den_admin:{valores['BANCO_SENHA']}@{valores['DEN_BANCO_ENDERECO']}/den", autocommit=True)
+    opcoes = f"?{valores['DEN_BANCO_OPCOES']}" if valores.get("DEN_BANCO_OPCOES") else ""
+    return psycopg.connect(f"postgresql://den_admin:{valores['BANCO_SENHA']}@{valores['DEN_BANCO_ENDERECO']}/den{opcoes}", autocommit=True)
 
 
 def retrato_do_banco(con):

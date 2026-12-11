@@ -48,6 +48,9 @@ async def ciclo_de_vida(app):
     valores = ler_env()
     url = (f"postgresql://den_api:{valores['DEN_API_SENHA']}@"
            f"{os.getenv('DEN_BANCO_ENDERECO', valores.get('DEN_BANCO_ENDERECO', '127.0.0.1:5455'))}/den")
+    # Em várias máquinas: os nós do banco, e as opções acham o primário e conferem o certificado (infra/cluster/subir.sh).
+    if valores.get("DEN_BANCO_OPCOES"):
+        url += "?" + valores["DEN_BANCO_OPCOES"]
     # Conexões por cópia da API. Com muitas cópias, quem junta as conexões é o PgBouncer da célula (docs/arquitetura.md).
     app.state.banco = ConnectionPool(url, min_size=2, max_size=int(valores.get("DEN_CONEXOES", "20")), open=True,
                                      timeout=5, kwargs={"row_factory": dict_row})
@@ -58,6 +61,14 @@ async def ciclo_de_vida(app):
     app.state.bastion = bastion.Bastion.do_env(valores) if valores.get("DEN_BASTION_CHAVE") else None
     # Onde as aplicações web atrás do bastion abrem (infra/subir.sh).
     app.state.aplicacoes = valores.get("DEN_APLICACOES_PUBLICO")
+    # Em várias máquinas (infra/cluster/subir.sh), a tela da alta disponibilidade sonda os nós de todas.
+    app.state.cluster = None
+    if valores.get("DEN_CLUSTER") == "sim":
+        maquinas, testemunhas = valores.get("DEN_MAQUINAS", "").split(), valores.get("DEN_TESTEMUNHAS", "").split()
+        app.state.cluster = {"maquina": valores.get("DEN_MAQUINA", "?"),
+                             "banco": [f"den-banco-{i}" for i, ip in enumerate(maquinas, 1) if ip not in testemunhas],
+                             "cofre": [(f"cofre {i}", f"https://{ip}:8200") for i, ip in enumerate(maquinas, 1)],
+                             "ca": "/opt/panthera-den/cluster/certificados/ca.crt"}
     app.state.cofre = cofre.Cofre.do_env(valores) if valores.get("DEN_COFRE_API_SEGREDO") else None
     app.state.cofre_da_retirada = cofre.Cofre.da_retirada(valores) if valores.get("DEN_COFRE_RETIRADA_SEGREDO") else None
     app.state.cofre_dos_segredos = cofre.Cofre.dos_segredos(valores) if valores.get("DEN_COFRE_SEGREDOS_SEGREDO") else None
